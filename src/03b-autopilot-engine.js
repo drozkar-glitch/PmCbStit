@@ -4,7 +4,8 @@
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.UNLOCK_GRACE_MS = 400;
-PmCb.CLOSE_COOLDOWN_MS = 1400;
+PmCb.CLOSE_COOLDOWN_MS = 1650;
+PmCb.LOSS_COOLDOWN_MS = 2100;
 PmCb.FIGHT_IDLE_RESET_MS = 9500;
 
 PmCb.isAdjacentToOwn = function (provId) {
@@ -67,7 +68,7 @@ PmCb.checkProvinceEligibility = function (provId, nowSec) {
 		return { ok: false, code: 'ZAMCENO', unlocked: false, remainingSec: Math.max(0, prov.lockedUntil - now), prov, prog };
 	}
 
-	if (prov.gainAttritionChance > PmCb.settings.maxPenalty) {
+	if (!PmCb.settings.ignoreLimits && prov.gainAttritionChance > PmCb.settings.maxPenalty) {
 		return { ok: false, code: `POSTIH_${prov.gainAttritionChance}`, unlocked: true, prov, prog };
 	}
 
@@ -83,7 +84,8 @@ PmCb.getWatchedTargets = function () {
 		if (!prov || prov.isSpawnSpot || (ownId !== null && prov.ownerId === ownId)) continue;
 		const sig = PmCb.state.signals[prov.id] || null;
 		const adj = PmCb.isAdjacentToOwn(prov.id);
-		if (sig !== 'focus' && !(adj && !PmCb.settings.requireFocus && !prov.lockedUntil && prov.gainAttritionChance <= PmCb.settings.maxPenalty)) {
+		const penOk = PmCb.settings.ignoreLimits || prov.gainAttritionChance <= PmCb.settings.maxPenalty;
+		if (sig !== 'focus' && !(adj && !PmCb.settings.requireFocus && !prov.lockedUntil && penOk)) {
 			continue;
 		}
 		const check = PmCb.checkProvinceEligibility(prov.id, now);
@@ -123,9 +125,21 @@ PmCb.triggerCloseAndNext = function (reason) {
 	PmCb.state.activeTargetId = null;
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.nextCooldownUntil = Date.now() + PmCb.CLOSE_COOLDOWN_MS;
-	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okno a hledám další 20% terč`;
+	const modeNote = PmCb.settings.ignoreLimits ? 'další terč (bez limitů)' : `další ≤${PmCb.settings.maxPenalty}% terč`;
+	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okno a hledám ${modeNote}`;
 	PmCb.playTone('next');
 	PmCb.setTitleCommand(`NEXT:${reason}`);
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+};
+
+PmCb.triggerRecoverAfterLoss = function (curLoss, maxLoss) {
+	PmCb.state.phase = 'CLOSING';
+	PmCb.state.activeTargetId = null;
+	PmCb.state.engagedProvinceId = null;
+	PmCb.state.nextCooldownUntil = Date.now() + PmCb.LOSS_COOLDOWN_MS;
+	PmCb.state.statusText = `⚠️ Prohra ${curLoss}/${maxLoss} — zavírám okna, obnovím armádu (R) a pokračuji`;
+	PmCb.playTone('loss');
+	PmCb.setTitleCommand(`NEXT:PROHRA_${curLoss}_${maxLoss}`);
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 };
 
@@ -142,6 +156,21 @@ PmCb.disarmWithStop = function (reason, humanMsg) {
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 };
 
+PmCb.toggleIgnoreLimits = function () {
+	PmCb.settings.ignoreLimits = !PmCb.settings.ignoreLimits;
+	PmCb.saveSettings();
+	PmCb.state.consecutiveLosses = 0;
+	if (PmCb.settings.ignoreLimits && PmCb.state.phase === 'STOPPED' && String(PmCb.state.stopReason).startsWith('OSLABENI')) {
+		PmCb.state.armed = true;
+		PmCb.state.userPaused = false;
+		PmCb.state.stopReason = '';
+		PmCb.state.phase = 'SCANNING';
+	}
+	PmCb.playTone('calib');
+	PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+};
+
 PmCb.toggleArmed = function (forceState) {
 	const next = (typeof forceState === 'boolean') ? forceState : !PmCb.state.armed;
 	PmCb.state.calibWizard.active = false;
@@ -155,16 +184,17 @@ PmCb.toggleArmed = function (forceState) {
 		PmCb.state.engagedProvinceId = null;
 		PmCb.state.statusText = 'Hlídač pozastaven (AHK F9 nebude klikat)';
 		PmCb.setTitleCommand('IDLE');
-		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
 		return;
 	}
 
 	PmCb.state.armed = true;
 	PmCb.state.userPaused = false;
 	PmCb.state.stopReason = '';
+	PmCb.state.consecutiveLosses = 0;
 	PmCb.state.phase = 'SCANNING';
 	PmCb.evaluateAutopilot();
-	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
 };
 
 PmCb.evaluateAutopilot = function () {
@@ -191,24 +221,25 @@ PmCb.evaluateAutopilot = function () {
 		return;
 	}
 
-	if (PmCb.state.attrition === null) {
-		PmCb.state.statusText = 'Čekám na oslabení ze serveru (nebo klikni na odznak Oslabení)';
-		PmCb.setTitleCommand('WAIT:OSLABENI_NEZNAME');
-		return;
-	}
-
-	if (PmCb.state.attrition >= PmCb.settings.maxAttrition) {
-		PmCb.disarmWithStop(
-			`OSLABENI_${PmCb.state.attrition}`,
-			`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
-		);
-		return;
+	if (!PmCb.settings.ignoreLimits) {
+		if (PmCb.state.attrition === null) {
+			PmCb.state.statusText = 'Čekám na oslabení ze serveru (nebo klikni na odznak Oslabení)';
+			PmCb.setTitleCommand('WAIT:OSLABENI_NEZNAME');
+			return;
+		}
+		if (PmCb.state.attrition >= PmCb.settings.maxAttrition) {
+			PmCb.disarmWithStop(
+				`OSLABENI_${PmCb.state.attrition}`,
+				`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
+			);
+			return;
+		}
 	}
 
 	const calib = PmCb.getMapCalibration(PmCb.state.mapId);
 	if (!calib) {
 		const mName = PmCb.MAP_LABELS[PmCb.state.mapId] || PmCb.state.mapId;
-		PmCb.state.statusText = `Chybí kalibrace pro ${mName} — klikni na Kalibrovat (3 kliky)`;
+		PmCb.state.statusText = `Chybí kalibrace pro ${mName} — klikni na Kalibrovat (nebo 📥 Vložit)`;
 		PmCb.setTitleCommand('WAIT:CHYBI_KALIBRACE');
 		return;
 	}
@@ -233,7 +264,9 @@ PmCb.evaluateAutopilot = function () {
 			const p = check.prov;
 			const pr = check.prog;
 			const progTxt = pr.maxProgress > 0 ? ` (${pr.progress}/${pr.maxProgress})` : '';
-			PmCb.state.statusText = `⚔️ Bojuji: ${p.short}${progTxt} • postih ${p.gainAttritionChance}% • osl. ${PmCb.state.attrition}`;
+			const attLabel = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
+			const unlTag = PmCb.settings.ignoreLimits ? ' ♾️' : '';
+			PmCb.state.statusText = `⚔️ Bojuji${unlTag}: ${p.short}${progTxt} • postih ${p.gainAttritionChance}% • osl. ${attLabel}`;
 			PmCb.setTitleCommand(`FIGHT:${p.id}`);
 			return;
 		}
@@ -253,7 +286,8 @@ PmCb.evaluateAutopilot = function () {
 		PmCb.state.activeTargetId = readyTarget.id;
 		PmCb.state.phase = 'OPEN';
 		PmCb.state.currentCameraStop = pos.stopCode;
-		PmCb.state.statusText = `🎯 Připraven sektor ${readyTarget.short} (${readyTarget.penalty}%, doraz ${pos.stopCode}) — stiskni F9`;
+		const modeTag = PmCb.settings.ignoreLimits ? '♾️ ' : '';
+		PmCb.state.statusText = `🎯 ${modeTag}Připraven ${readyTarget.short} (${readyTarget.penalty}%, doraz ${pos.stopCode})`;
 		if (isNewTarget) PmCb.playTone('start');
 		PmCb.setTitleCommand(`OPEN:${readyTarget.id}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`);
 		return;
@@ -264,7 +298,7 @@ PmCb.evaluateAutopilot = function () {
 
 	const nextLocked = targets.find((t) => !t.unlocked && t.adjacent && t.signal === 'focus');
 	if (nextLocked) {
-		const penNote = nextLocked.penalty <= PmCb.settings.maxPenalty
+		const penNote = (PmCb.settings.ignoreLimits || nextLocked.penalty <= PmCb.settings.maxPenalty)
 			? `${nextLocked.penalty}% OK`
 			: `postih ${nextLocked.penalty}%`;
 		PmCb.state.statusText = `⏳ Čekám na ${nextLocked.short}: ${PmCb.formatCountdown(nextLocked.remainingSec)} (${penNote})`;
@@ -272,13 +306,17 @@ PmCb.evaluateAutopilot = function () {
 		return;
 	}
 
-	const highPen = targets.find((t) => t.unlocked && t.adjacent && t.penalty > PmCb.settings.maxPenalty);
-	if (highPen) {
-		PmCb.state.statusText = `🛡️ Čekám: terč ${highPen.short} má postih ${highPen.penalty}% (limit ${PmCb.settings.maxPenalty}%)`;
-		PmCb.setTitleCommand(`WAIT:POSTIH_${highPen.penalty}`);
-		return;
+	if (!PmCb.settings.ignoreLimits) {
+		const highPen = targets.find((t) => t.unlocked && t.adjacent && t.penalty > PmCb.settings.maxPenalty);
+		if (highPen) {
+			PmCb.state.statusText = `🛡️ Čekám: terč ${highPen.short} má postih ${highPen.penalty}% (limit ${PmCb.settings.maxPenalty}%)`;
+			PmCb.setTitleCommand(`WAIT:POSTIH_${highPen.penalty}`);
+			return;
+		}
 	}
 
-	PmCb.state.statusText = `🔍 Hlídám mapu — žádný sousední terč ≤ ${PmCb.settings.maxPenalty}%`;
+	PmCb.state.statusText = PmCb.settings.ignoreLimits
+		? '🔍 Hlídám mapu (♾️ bez limitů) — čekám na sousední terč'
+		: `🔍 Hlídám mapu — žádný sousední terč ≤ ${PmCb.settings.maxPenalty}%`;
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };
