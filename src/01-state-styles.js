@@ -3,7 +3,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.1.0';
+PmCb.VERSION = '1.2.0';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -36,8 +36,8 @@ PmCb.getWorldDefaults = function () {
 		maxAttrition: isH ? 110 : 40,
 		stopMargin: 0,
 		ignoreLimits: false,
+		fightUnmarked: true,
 		maxConsecutiveLosses: 3,
-		requireFocus: true,
 		respectIgnore: true,
 		soundEnabled: true,
 		panelMinimized: false,
@@ -57,6 +57,8 @@ PmCb.loadSettings = function () {
 		merged.maxAttrition = Number.isFinite(Number(merged.maxAttrition)) ? Math.max(1, Math.min(1000, Number(merged.maxAttrition))) : defs.maxAttrition;
 		merged.stopMargin = Number.isFinite(Number(merged.stopMargin)) ? Math.max(0, Math.min(100, Number(merged.stopMargin))) : 0;
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
+		merged.fightUnmarked = ('fightUnmarked' in (parsed || {})) ? Boolean(parsed.fightUnmarked) : true;
+		merged.respectIgnore = ('respectIgnore' in (parsed || {})) ? Boolean(parsed.respectIgnore) : true;
 		merged.maxConsecutiveLosses = Number.isFinite(Number(merged.maxConsecutiveLosses))
 			? Math.max(1, Math.min(15, Math.round(Number(merged.maxConsecutiveLosses))))
 			: 3;
@@ -147,6 +149,11 @@ PmCb.state = {
 	activeTrial: null,
 	activeTargetId: null,
 	engagedProvinceId: null,
+	manualProvinceId: null,
+	pendingManualDetect: false,
+	lastPreviewProvinceId: null,
+	lastPreviewAt: 0,
+	misclickCount: 0,
 	phase: 'IDLE',
 	titleCmd: 'IDLE',
 	statusText: 'Čekám na vstup do Cechovních bitev',
@@ -277,13 +284,13 @@ PmCb.injectStyles = function () {
 			--pmcb-inf: #38bdf8;
 			position: fixed;
 			z-index: 999990;
-			width: 314px;
+			width: 316px;
 			background: var(--pmcb-bg);
 			color: var(--pmcb-text);
 			border: 1.5px solid var(--pmcb-border);
 			border-radius: 10px;
 			box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
-			font: 500 12px/1.36 "Segoe UI", system-ui, -apple-system, sans-serif;
+			font: 500 12px/1.35 "Segoe UI", system-ui, -apple-system, sans-serif;
 			user-select: none;
 			backdrop-filter: blur(8px);
 		}
@@ -345,13 +352,17 @@ PmCb.injectStyles = function () {
 		.pmcb-btn:hover { filter: brightness(1.08); }
 		.pmcb-btn-arm { background: var(--pmcb-ok); color: #fff; width: 100%; }
 		.pmcb-btn-arm.armed { background: var(--pmcb-err); }
-		.pmcb-btn-unl {
+		.pmcb-btn-unl, .pmcb-btn-mode {
 			width: 100%; background: var(--pmcb-surface); color: var(--pmcb-text);
 			border: 1px solid rgba(148,163,184,0.35); padding: 5px 8px;
 		}
 		.pmcb-btn-unl.active {
 			background: rgba(56, 189, 248, 0.22); color: var(--pmcb-inf);
 			border: 1.5px solid var(--pmcb-inf);
+		}
+		.pmcb-btn-mode.active {
+			background: rgba(16, 185, 129, 0.18); color: var(--pmcb-ok);
+			border: 1.5px solid var(--pmcb-ok);
 		}
 		.pmcb-btn-sec { background: var(--pmcb-surface); color: var(--pmcb-text); border: 1px solid rgba(148,163,184,0.3); font-size: 11px; padding: 4px 7px; }
 		.pmcb-input, .pmcb-select {
@@ -360,7 +371,7 @@ PmCb.injectStyles = function () {
 			padding: 2px 5px; font: 600 11.5px inherit;
 		}
 		.pmcb-input { width: 52px; text-align: center; }
-		.pmcb-targets { max-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+		.pmcb-targets { max-height: 122px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 		.pmcb-trow {
 			display: flex; align-items: center; justify-content: space-between; gap: 4px;
 			padding: 3px 6px; border-radius: 5px; background: rgba(148,163,184,0.1); font-size: 11px;

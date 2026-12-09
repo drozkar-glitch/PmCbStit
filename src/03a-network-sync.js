@@ -5,41 +5,27 @@ var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.normalizeProvince = function (raw, mapId, existing) {
 	if (!raw || typeof raw !== 'object') return existing || null;
-	const pid = Number(raw.id) || 0;
+	const pid = Number(raw.id ?? existing?.id ?? 0) || 0;
 	const meta = PmCb.getSectorMeta(mapId || PmCb.state.mapId, pid);
 	const prev = existing || {};
-
 	const ownerId = ('ownerId' in raw) ? raw.ownerId : prev.ownerId;
 	const isFullDto = raw.__class__ === 'GuildBattlegroundProvince';
 
 	let lockedUntil;
-	if ('lockedUntil' in raw) {
-		lockedUntil = raw.lockedUntil;
-	} else if (isFullDto) {
-		lockedUntil = undefined;
-	} else {
-		lockedUntil = prev.lockedUntil;
-	}
+	if ('lockedUntil' in raw) lockedUntil = raw.lockedUntil;
+	else if (isFullDto) lockedUntil = undefined;
+	else lockedUntil = prev.lockedUntil;
 
 	let conquestProgress;
-	if (Array.isArray(raw.conquestProgress)) {
-		conquestProgress = raw.conquestProgress;
-	} else if (isFullDto) {
-		conquestProgress = [];
-	} else {
-		conquestProgress = prev.conquestProgress || [];
-	}
+	if (Array.isArray(raw.conquestProgress)) conquestProgress = raw.conquestProgress;
+	else if (isFullDto) conquestProgress = [];
+	else conquestProgress = prev.conquestProgress || [];
 
 	let gainAttritionChance;
-	if (typeof raw.gainAttritionChance === 'number') {
-		gainAttritionChance = raw.gainAttritionChance;
-	} else if (ownerId !== undefined && ownerId === PmCb.state.ownParticipantId) {
-		gainAttritionChance = 0;
-	} else if (!isFullDto && typeof prev.gainAttritionChance === 'number') {
-		gainAttritionChance = prev.gainAttritionChance;
-	} else {
-		gainAttritionChance = 100;
-	}
+	if (typeof raw.gainAttritionChance === 'number') gainAttritionChance = raw.gainAttritionChance;
+	else if (ownerId !== undefined && ownerId === PmCb.state.ownParticipantId) gainAttritionChance = 0;
+	else if (!isFullDto && typeof prev.gainAttritionChance === 'number') gainAttritionChance = prev.gainAttritionChance;
+	else gainAttritionChance = 100;
 
 	return {
 		id: pid,
@@ -55,6 +41,54 @@ PmCb.normalizeProvince = function (raw, mapId, existing) {
 	};
 };
 
+PmCb.extractBattlegroundProvinceId = function (data, postData) {
+	const inspectBt = (bt) => {
+		if (!bt || typeof bt !== 'object') return null;
+		const isBg = bt.type === 'battleground' ||
+			(typeof bt.__class__ === 'string' && bt.__class__.indexOf('Battleground') >= 0);
+		if (isBg) {
+			return ('provinceId' in bt && bt.provinceId !== undefined && bt.provinceId !== null)
+				? (Number(bt.provinceId) || 0)
+				: 0;
+		}
+		if ('provinceId' in bt && bt.provinceId !== undefined && bt.provinceId !== null && PmCb.state.activeMap === 'gg') {
+			return Number(bt.provinceId) || 0;
+		}
+		return null;
+	};
+
+	const rd = data && data.responseData;
+	if (rd && typeof rd === 'object') {
+		const fromResp = inspectBt(rd.battleType);
+		if (fromResp !== null) return fromResp;
+	}
+
+	const scanReqArr = (arr) => {
+		if (!Array.isArray(arr)) return null;
+		for (const item of arr) {
+			const res = inspectBt(item);
+			if (res !== null) return res;
+		}
+		return null;
+	};
+
+	if (data && Array.isArray(data.requestData)) {
+		const r1 = scanReqArr(data.requestData);
+		if (r1 !== null) return r1;
+	}
+
+	const reqList = Array.isArray(postData) ? postData : (postData ? [postData] : []);
+	const mth = data && data.requestMethod;
+	for (const req of reqList) {
+		if (!req || typeof req !== 'object') continue;
+		if (req.requestClass && req.requestClass !== 'BattlefieldService') continue;
+		if (mth && req.requestMethod && req.requestMethod !== mth) continue;
+		const r2 = scanReqArr(req.requestData);
+		if (r2 !== null) return r2;
+	}
+	return null;
+};
+
 PmCb.ingestBattleground = function (bg) {
 	if (!bg || !bg.map) return;
 	const mapId = bg.map.id || PmCb.state.mapId;
@@ -67,9 +101,7 @@ PmCb.ingestBattleground = function (bg) {
 		const ownEntry = bg.battlegroundParticipants.find((p) => p && p.clan && p.clan.id === fh?.Guild?.ID);
 		if (ownEntry) ownPid = ownEntry.participantId;
 	}
-	if (ownPid !== undefined) {
-		PmCb.state.ownParticipantId = ownPid;
-	}
+	if (ownPid !== undefined) PmCb.state.ownParticipantId = ownPid;
 
 	const nextProvs = {};
 	const rawProvs = Array.isArray(bg.map.provinces) ? bg.map.provinces : [];
@@ -88,32 +120,30 @@ PmCb.ingestBattleground = function (bg) {
 		if (ownPart && Array.isArray(ownPart.signals)) {
 			for (const sig of ownPart.signals) {
 				if (!sig) continue;
-				const spid = Number(sig.provinceId) || 0;
-				if ((sig.signal === 'focus' || sig.signal === 'ignore') && nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) {
-					nextSignals[spid] = sig.signal;
+				const spid = Number(sig.provinceId ?? 0) || 0;
+				const sType = typeof sig.signal === 'string' ? sig.signal.toLowerCase() : '';
+				if ((sType === 'focus' || sType === 'ignore') && nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) {
+					nextSignals[spid] = sType;
 				}
 			}
 		}
 	}
-	for (const rp of rawProvs) {
-		if (rp && (rp.signal === 'focus' || rp.signal === 'ignore')) {
-			const spid = Number(rp.id) || 0;
+	for (let i = 0; i < rawProvs.length; i++) {
+		const rp = rawProvs[i];
+		const sType = (rp && typeof rp.signal === 'string') ? rp.signal.toLowerCase() : '';
+		if (sType === 'focus' || sType === 'ignore') {
+			const spid = (rp.id !== undefined) ? (Number(rp.id) || 0) : i;
 			if (nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) {
-				nextSignals[spid] = rp.signal;
+				nextSignals[spid] = sType;
 			}
 		}
 	}
 	PmCb.state.signals = nextSignals;
 
-	if (bg.playerParticipant) {
-		PmCb.ingestPlayerParticipant(bg.playerParticipant);
-	} else if (bg.currentPlayerParticipant) {
-		PmCb.ingestPlayerParticipant(bg.currentPlayerParticipant);
-	}
+	if (bg.playerParticipant) PmCb.ingestPlayerParticipant(bg.playerParticipant);
+	else if (bg.currentPlayerParticipant) PmCb.ingestPlayerParticipant(bg.currentPlayerParticipant);
 
-	if (PmCb.state.phase !== 'STOPPED' && !PmCb.state.userPaused) {
-		PmCb.state.armed = true;
-	}
+	if (PmCb.state.phase !== 'STOPPED' && !PmCb.state.userPaused) PmCb.state.armed = true;
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
@@ -127,11 +157,8 @@ PmCb.ingestPlayerParticipant = function (pp) {
 		changed = true;
 	}
 	let level = null;
-	if (typeof pp.attrition === 'number') {
-		level = pp.attrition;
-	} else if (pp.attrition && typeof pp.attrition.level === 'number') {
-		level = pp.attrition.level;
-	}
+	if (typeof pp.attrition === 'number') level = pp.attrition;
+	else if (pp.attrition && typeof pp.attrition.level === 'number') level = pp.attrition.level;
 	if (level !== null && Number.isFinite(level)) {
 		PmCb.state.attrition = level;
 		changed = true;
@@ -147,7 +174,7 @@ PmCb.ingestProvincesArray = function (arr) {
 	const mapId = PmCb.state.mapId;
 	for (const item of arr) {
 		if (!item || typeof item !== 'object') continue;
-		const pid = Number(item.id) || 0;
+		const pid = Number(item.id ?? 0) || 0;
 		const updated = PmCb.normalizeProvince(item, mapId, PmCb.state.provinces[pid]);
 		PmCb.state.provinces[pid] = updated;
 		if (updated.ownerId !== undefined && updated.ownerId === PmCb.state.ownParticipantId) {
@@ -158,21 +185,42 @@ PmCb.ingestProvincesArray = function (arr) {
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 };
 
-PmCb.ingestSignalUpdate = function (sigData) {
-	if (!sigData || typeof sigData !== 'object') return;
-	if (sigData.action === 'province_conquered') {
+PmCb.applyOneSignalDto = function (dto, methodHint) {
+	if (!dto || typeof dto !== 'object') return;
+	if (dto.action === 'province_conquered') {
 		for (const [k, prov] of Object.entries(PmCb.state.provinces)) {
-			if (prov && prov.ownerId === PmCb.state.ownParticipantId) {
-				delete PmCb.state.signals[Number(k) || 0];
-			}
+			if (prov && prov.ownerId === PmCb.state.ownParticipantId) delete PmCb.state.signals[Number(k) || 0];
 		}
-	} else if ('signal' in sigData || 'provinceId' in sigData) {
-		const pid = Number(sigData.provinceId) || 0;
-		if (sigData.signal === 'focus' || sigData.signal === 'ignore') {
-			PmCb.state.signals[pid] = sigData.signal;
-		} else {
-			delete PmCb.state.signals[pid];
+		return;
+	}
+	const isSigObj = dto.__class__ === 'GuildBattlegroundSignal' ||
+		'signal' in dto || 'provinceId' in dto ||
+		(typeof methodHint === 'string' && methodHint.toLowerCase().indexOf('signal') >= 0);
+	if (!isSigObj) return;
+
+	const pid = Number(dto.provinceId ?? dto.id ?? 0) || 0;
+	const mLow = String(methodHint || '').toLowerCase();
+	const rawSig = typeof dto.signal === 'string' ? dto.signal.toLowerCase().trim() : '';
+
+	if (mLow.indexOf('remove') >= 0 || mLow.indexOf('delete') >= 0 || mLow.indexOf('clear') >= 0) {
+		delete PmCb.state.signals[pid];
+	} else if (rawSig === 'focus' || rawSig === 'ignore') {
+		if (PmCb.state.provinces[pid]?.ownerId !== PmCb.state.ownParticipantId) {
+			PmCb.state.signals[pid] = rawSig;
 		}
+	} else {
+		delete PmCb.state.signals[pid];
+	}
+};
+
+PmCb.ingestSignalUpdate = function (sigData, methodHint) {
+	if (sigData === undefined || sigData === null) return;
+	const mLow = String(methodHint || '').toLowerCase();
+	if (Array.isArray(sigData)) {
+		if (mLow === 'getsignals' || mLow === 'setsignals') PmCb.state.signals = {};
+		for (const item of sigData) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
+	} else if (typeof sigData === 'object') {
+		PmCb.applyOneSignalDto(sigData, methodHint || 'updateSignal');
 	}
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
@@ -181,14 +229,85 @@ PmCb.ingestSignalUpdate = function (sigData) {
 PmCb.syncFromForgeHammerGlobals = function () {
 	try {
 		const fh = (typeof FH !== 'undefined') ? FH : window.FH;
-		if (fh && fh.ActiveMap) {
-			PmCb.state.activeMap = fh.ActiveMap;
-		}
+		if (fh && fh.ActiveMap) PmCb.state.activeMap = fh.ActiveMap;
 		const gf = (typeof GuildFights !== 'undefined') ? GuildFights : window.GuildFights;
-		if (gf && gf.MapData && gf.MapData.map && !PmCb.state.mapId) {
-			PmCb.ingestBattleground(gf.MapData);
-		}
+		if (gf && gf.MapData && gf.MapData.map && !PmCb.state.mapId) PmCb.ingestBattleground(gf.MapData);
 	} catch (_) {}
+};
+
+PmCb.handleArmyPreviewRpc = function (data, postData) {
+	const previewPid = PmCb.extractBattlegroundProvinceId(data, postData);
+	if (PmCb.state.activeMap === 'gg') {
+		PmCb.state.lastPreviewProvinceId = previewPid;
+		PmCb.state.lastPreviewAt = Date.now();
+	}
+	if (!PmCb.state.armed || PmCb.state.activeMap !== 'gg') return;
+
+	if (!PmCb.settings.ignoreLimits && PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
+		PmCb.disarmWithStop(`OSLABENI_${PmCb.state.attrition}`);
+		return;
+	}
+
+	if (PmCb.state.phase === 'OPEN' && PmCb.state.activeTargetId !== null) {
+		const targetPid = (previewPid !== null) ? previewPid : PmCb.state.activeTargetId;
+		const check = PmCb.checkProvinceEligibility(targetPid, null, { allowWithoutFocus: Boolean(PmCb.settings.fightUnmarked) });
+
+		if (!check.ok) {
+			if (previewPid !== null && previewPid !== PmCb.state.activeTargetId) {
+				PmCb.state.misclickCount = (PmCb.state.misclickCount || 0) + 1;
+				if (PmCb.state.misclickCount >= 3) {
+					const sLbl = PmCb.state.provinces[previewPid]?.short || ('ID ' + previewPid);
+					PmCb.disarmWithStop(`SPATNY_SEKTOR_${previewPid}`, `STOP: 3× se otevřel jiný sektor (${sLbl}) — uprav kalibraci!`);
+					return;
+				}
+				PmCb.triggerCloseAndNext(`JINY_SEKTOR_${previewPid}`);
+				return;
+			}
+			PmCb.triggerCloseAndNext(check.code);
+			return;
+		}
+
+		PmCb.state.misclickCount = 0;
+		PmCb.state.manualProvinceId = null;
+		PmCb.state.pendingManualDetect = false;
+		PmCb.state.activeTargetId = targetPid;
+		PmCb.state.engagedProvinceId = targetPid;
+		PmCb.state.phase = 'FIGHT';
+		PmCb.state.fightEnteredAt = Date.now();
+		PmCb.state.lastBattleAt = 0;
+		PmCb.evaluateAutopilot();
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+		return;
+	}
+
+	if (PmCb.state.phase !== 'CLOSING') {
+		if (previewPid !== null) {
+			const chkManual = PmCb.checkProvinceEligibility(previewPid, null, { allowWithoutFocus: true });
+			if (!chkManual.ok) {
+				const sLbl = PmCb.state.provinces[previewPid]?.short || ('ID ' + previewPid);
+				PmCb.state.statusText = `⚠️ Ručně otevřený ${sLbl} přeskočen (${chkManual.code})`;
+				if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+				return;
+			}
+			PmCb.state.misclickCount = 0;
+			PmCb.state.manualProvinceId = previewPid;
+			PmCb.state.pendingManualDetect = false;
+			PmCb.state.activeTargetId = previewPid;
+			PmCb.state.engagedProvinceId = previewPid;
+			PmCb.state.phase = 'FIGHT';
+			PmCb.state.fightEnteredAt = Date.now();
+			PmCb.state.lastBattleAt = 0;
+			PmCb.evaluateAutopilot();
+			if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+		} else {
+			PmCb.state.pendingManualDetect = true;
+			PmCb.state.phase = 'FIGHT';
+			PmCb.state.fightEnteredAt = Date.now();
+			PmCb.state.lastBattleAt = 0;
+			PmCb.setTitleCommand('FIGHT:MANUAL');
+			if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+		}
+	}
 };
 
 PmCb.attachProxyHooks = function () {
@@ -202,11 +321,11 @@ PmCb.attachProxyHooks = function () {
 		if (PmCb.state.activeMap !== 'gg') {
 			PmCb.state.phase = 'IDLE';
 			PmCb.state.activeTargetId = null;
+			PmCb.state.manualProvinceId = null;
+			PmCb.state.pendingManualDetect = false;
 			PmCb.restoreCleanTitle();
 		} else {
-			if (!PmCb.state.userPaused && PmCb.state.phase !== 'STOPPED') {
-				PmCb.state.armed = true;
-			}
+			if (!PmCb.state.userPaused && PmCb.state.phase !== 'STOPPED') PmCb.state.armed = true;
 			PmCb.evaluateAutopilot();
 		}
 		if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
@@ -216,15 +335,10 @@ PmCb.attachProxyHooks = function () {
 		if (!data) return;
 		const mth = data.requestMethod;
 		const rd = data.responseData;
-		if (mth === 'getBattleground') {
-			PmCb.ingestBattleground(rd);
-		} else if (mth === 'getPlayerParticipant') {
-			PmCb.ingestPlayerParticipant(rd);
-		} else if (mth === 'getProvinces' || Array.isArray(rd)) {
-			PmCb.ingestProvincesArray(rd);
-		} else if (rd && (rd.attrition || typeof rd.activeTrial === 'number')) {
-			PmCb.ingestPlayerParticipant(rd);
-		}
+		if (mth === 'getBattleground') PmCb.ingestBattleground(rd);
+		else if (mth === 'getPlayerParticipant') PmCb.ingestPlayerParticipant(rd);
+		else if (mth === 'getProvinces' || Array.isArray(rd)) PmCb.ingestProvincesArray(rd);
+		else if (rd && (rd.attrition || typeof rd.activeTrial === 'number')) PmCb.ingestPlayerParticipant(rd);
 	});
 
 	fh.proxy.addWsHandler('GuildBattlegroundService', 'all', (data) => {
@@ -234,51 +348,42 @@ PmCb.attachProxyHooks = function () {
 		if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
 			PmCb.ingestProvincesArray(rd);
 		} else if (mth === 'getAction' && rd?.action === 'province_conquered') {
-			PmCb.ingestSignalUpdate(rd);
+			PmCb.ingestSignalUpdate(rd, mth);
 		} else if (rd && (rd.attrition || typeof rd.activeTrial === 'number')) {
 			PmCb.ingestPlayerParticipant(rd);
 		}
 	});
 
-	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'updateSignal', (data) => {
-		if (data && data.responseData) PmCb.ingestSignalUpdate(data.responseData);
+	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'all', (data) => {
+		if (!data) return;
+		const mth = data.requestMethod || 'updateSignal';
+		const payload = (data.responseData !== undefined) ? data.responseData : data;
+		PmCb.ingestSignalUpdate(payload, mth);
 	});
 
 	fh.proxy.addHandler('GuildBattlegroundSignalsService', 'all', (data, postData) => {
-		if (data && data.responseData && typeof data.responseData === 'object' && 'signal' in data.responseData) {
-			PmCb.ingestSignalUpdate(data.responseData);
-			return;
+		const mth = data && data.requestMethod;
+		if (data && data.responseData !== undefined && typeof data.responseData === 'object' && data.responseData !== null) {
+			if ('signal' in data.responseData || 'provinceId' in data.responseData || Array.isArray(data.responseData)) {
+				PmCb.ingestSignalUpdate(data.responseData, mth);
+				return;
+			}
 		}
-		const req = Array.isArray(postData) ? postData[0] : postData;
+		const reqList = Array.isArray(postData) ? postData : (postData ? [postData] : []);
+		const req = reqList.find((r) => r && r.requestClass === 'GuildBattlegroundSignalsService') || reqList[0];
 		if (req && Array.isArray(req.requestData)) {
 			const [provId, sig] = req.requestData;
-			PmCb.ingestSignalUpdate({ provinceId: provId || 0, signal: sig || '' });
+			PmCb.ingestSignalUpdate({ provinceId: Number(provId ?? 0) || 0, signal: sig || '' }, req.requestMethod || mth);
 		}
 	});
 
-	fh.proxy.addHandler('BattlefieldService', 'all', (data) => {
+	fh.proxy.addHandler('BattlefieldService', 'all', (data, postData) => {
 		if (!data) return;
 		const mth = data.requestMethod;
 		const rd = data.responseData || {};
 
 		if (mth === 'getArmyPreview') {
-			if (PmCb.state.armed && PmCb.state.phase === 'OPEN' && PmCb.state.activeTargetId !== null) {
-				const check = PmCb.checkProvinceEligibility(PmCb.state.activeTargetId);
-				if (!check.ok) {
-					PmCb.triggerCloseAndNext(check.code);
-					return;
-				}
-				if (!PmCb.settings.ignoreLimits && PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
-					PmCb.disarmWithStop(`OSLABENI_${PmCb.state.attrition}`);
-					return;
-				}
-				PmCb.state.phase = 'FIGHT';
-				PmCb.state.engagedProvinceId = PmCb.state.activeTargetId;
-				PmCb.state.fightEnteredAt = Date.now();
-				PmCb.state.lastBattleAt = Date.now();
-				PmCb.evaluateAutopilot();
-				if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
-			}
+			PmCb.handleArmyPreviewRpc(data, postData);
 			return;
 		}
 
@@ -287,7 +392,8 @@ PmCb.attachProxyHooks = function () {
 				if (PmCb.state.armed) PmCb.triggerCloseAndNext('SEKTOR_ZAVREN');
 				return;
 			}
-			if (rd.battleType?.type === 'battleground' || PmCb.state.activeMap === 'gg') {
+			const foughtPid = PmCb.extractBattlegroundProvinceId(data, postData);
+			if (rd.battleType?.type === 'battleground' || foughtPid !== null || PmCb.state.activeMap === 'gg') {
 				PmCb.state.sessionFights += 1;
 				PmCb.state.lastBattleAt = Date.now();
 
@@ -295,13 +401,9 @@ PmCb.attachProxyHooks = function () {
 					PmCb.state.sessionLosses += 1;
 					PmCb.state.consecutiveLosses += 1;
 					const maxLoss = Math.max(1, Number(PmCb.settings.maxConsecutiveLosses) || 3);
-
 					if (PmCb.state.armed) {
 						if (PmCb.state.consecutiveLosses >= maxLoss) {
-							PmCb.disarmWithStop(
-								`PROHRA_${PmCb.state.consecutiveLosses}X`,
-								`STOP: ${PmCb.state.consecutiveLosses} prohry v řadě — zkontroluj armádu!`
-							);
+							PmCb.disarmWithStop(`PROHRA_${PmCb.state.consecutiveLosses}X`, `STOP: ${PmCb.state.consecutiveLosses} prohry v řadě — zkontroluj armádu!`);
 						} else {
 							PmCb.triggerRecoverAfterLoss(PmCb.state.consecutiveLosses, maxLoss);
 						}
@@ -311,15 +413,40 @@ PmCb.attachProxyHooks = function () {
 
 				PmCb.state.consecutiveLosses = 0;
 
-				if (PmCb.state.armed && rd.battleType && ('provinceId' in rd.battleType)) {
-					const foughtPid = Number(rd.battleType.provinceId) || 0;
-					if (PmCb.state.activeTargetId !== null && foughtPid !== PmCb.state.activeTargetId) {
-						const checkFought = PmCb.checkProvinceEligibility(foughtPid);
-						if (!checkFought.ok) {
-							PmCb.disarmWithStop(`SPATNY_SEKTOR_${foughtPid}`, `STOP: Otevřel se jiný sektor (ID ${foughtPid}) — uprav kalibraci!`);
+				if (PmCb.state.armed && foughtPid !== null) {
+					if (PmCb.state.phase === 'CLOSING') return;
+
+					if (PmCb.state.pendingManualDetect || PmCb.state.activeTargetId === null) {
+						PmCb.state.pendingManualDetect = false;
+						const chkMan = PmCb.checkProvinceEligibility(foughtPid, null, { allowWithoutFocus: true });
+						if (!chkMan.ok) {
+							PmCb.triggerCloseAndNext(chkMan.code);
 							return;
 						}
+						PmCb.state.manualProvinceId = foughtPid;
 						PmCb.state.activeTargetId = foughtPid;
+						PmCb.state.engagedProvinceId = foughtPid;
+						PmCb.state.phase = 'FIGHT';
+					} else if (foughtPid !== PmCb.state.activeTargetId) {
+						if (foughtPid === PmCb.state.engagedProvinceId) {
+							PmCb.triggerCloseAndNext('PREPNUTI_TERCE');
+							return;
+						}
+						const allowUnm = Boolean(PmCb.settings.fightUnmarked) || PmCb.state.manualProvinceId === foughtPid;
+						const chkFought = PmCb.checkProvinceEligibility(foughtPid, null, { allowWithoutFocus: allowUnm });
+						if (!chkFought.ok) {
+							PmCb.state.misclickCount = (PmCb.state.misclickCount || 0) + 1;
+							if (PmCb.state.misclickCount >= 3) {
+								const sLbl = PmCb.state.provinces[foughtPid]?.short || ('ID ' + foughtPid);
+								PmCb.disarmWithStop(`SPATNY_SEKTOR_${foughtPid}`, `STOP: 3× se otevřel jiný sektor (${sLbl}) — uprav kalibraci!`);
+							} else {
+								PmCb.triggerCloseAndNext(`JINY_SEKTOR_${foughtPid}`);
+							}
+							return;
+						}
+						PmCb.state.misclickCount = 0;
+						PmCb.state.activeTargetId = foughtPid;
+						PmCb.state.engagedProvinceId = foughtPid;
 					}
 				}
 				PmCb.evaluateAutopilot();
