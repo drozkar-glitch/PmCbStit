@@ -1,0 +1,1652 @@
+/*
+ * PM CB Štít — Autopilot pro Cechovní bitvy (Forge Hammer)
+ * © 2026 Created by Pavel Mareš
+ */
+(function () {
+	if (globalThis.__PM_CB_STIT_LOADED__) return;
+	globalThis.__PM_CB_STIT_LOADED__ = true;
+
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
+PmCb.VERSION = '1.0.0';
+PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
+PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
+PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
+
+PmCb.DEFAULT_SETTINGS = {
+	maxPenalty: 20,
+	maxAttrition: 110,
+	stopMargin: 0,
+	requireFocus: true,
+	respectIgnore: true,
+	soundEnabled: true,
+	panelMinimized: false,
+	panelPos: { top: 68, left: 16 }
+};
+
+PmCb.loadSettings = function () {
+	try {
+		const raw = localStorage.getItem(PmCb.STORAGE_KEY);
+		const parsed = raw ? JSON.parse(raw) : {};
+		const merged = Object.assign({}, PmCb.DEFAULT_SETTINGS, parsed || {});
+		merged.maxPenalty = Number.isFinite(Number(merged.maxPenalty)) ? Math.max(0, Math.min(100, Number(merged.maxPenalty))) : 20;
+		merged.maxAttrition = Number.isFinite(Number(merged.maxAttrition)) ? Math.max(1, Math.min(500, Number(merged.maxAttrition))) : 110;
+		merged.stopMargin = Number.isFinite(Number(merged.stopMargin)) ? Math.max(0, Math.min(100, Number(merged.stopMargin))) : 0;
+		if (!merged.panelPos || typeof merged.panelPos.top !== 'number' || typeof merged.panelPos.left !== 'number') {
+			merged.panelPos = { top: 68, left: 16 };
+		}
+		return merged;
+	} catch (_) {
+		return Object.assign({}, PmCb.DEFAULT_SETTINGS);
+	}
+};
+
+PmCb.settings = PmCb.loadSettings();
+
+PmCb.saveSettings = function () {
+	try {
+		localStorage.setItem(PmCb.STORAGE_KEY, JSON.stringify(PmCb.settings));
+	} catch (_) {}
+};
+
+PmCb.loadCalibStore = function () {
+	try {
+		const raw = localStorage.getItem(PmCb.CALIB_KEY);
+		const parsed = raw ? JSON.parse(raw) : null;
+		if (parsed && typeof parsed === 'object') {
+			if (!parsed.maps || typeof parsed.maps !== 'object') parsed.maps = {};
+			if (!parsed.sectorOffsets || typeof parsed.sectorOffsets !== 'object') parsed.sectorOffsets = {};
+			return parsed;
+		}
+	} catch (_) {}
+	return { maps: {}, sectorOffsets: {} };
+};
+
+PmCb.calibStore = PmCb.loadCalibStore();
+
+PmCb.saveCalibStore = function () {
+	try {
+		localStorage.setItem(PmCb.CALIB_KEY, JSON.stringify(PmCb.calibStore));
+	} catch (_) {}
+};
+
+PmCb.state = {
+	armed: false,
+	activeMap: 'main',
+	mapId: null,
+	ownParticipantId: null,
+	provinces: {},
+	signals: {},
+	attrition: null,
+	activeTrial: null,
+	activeTargetId: null,
+	engagedProvinceId: null,
+	phase: 'IDLE',
+	titleCmd: 'IDLE',
+	statusText: 'Čekám na vstup do Cechovních bitev',
+	stopReason: '',
+	openStartedAt: 0,
+	openAttempts: 0,
+	nextCooldownUntil: 0,
+	lastBattleAt: 0,
+	sessionFights: 0,
+	currentCameraStop: null,
+	lastMouseScreen: { x: 960, y: 540 },
+	testOverride: null,
+	calibWizard: {
+		active: false,
+		step: 0,
+		mapId: null,
+		p1Id: null,
+		p2Id: null,
+		p3Id: null,
+		pt1: null,
+		pt2: null,
+		pt3: null
+	}
+};
+
+PmCb.baseTitle = (document.title || 'Forge of Empires').replace(/^\[CB:[^\]]*\]\s*/i, '').trim() || 'Forge of Empires';
+
+PmCb.setTitleCommand = function (cmd) {
+	const cleanCmd = String(cmd || 'IDLE').trim();
+	PmCb.state.titleCmd = cleanCmd;
+	const currentClean = (document.title || '').replace(/^\[CB:[^\]]*\]\s*/i, '').trim();
+	if (currentClean) PmCb.baseTitle = currentClean;
+
+	if (PmCb.state.activeMap !== 'gg' && cleanCmd === 'IDLE') {
+		if (/^\[CB:/i.test(document.title)) {
+			document.title = PmCb.baseTitle;
+		}
+		return;
+	}
+	const desired = `[CB:${cleanCmd}] ${PmCb.baseTitle}`;
+	if (document.title !== desired) {
+		document.title = desired;
+	}
+};
+
+PmCb.restoreCleanTitle = function () {
+	PmCb.state.titleCmd = 'IDLE';
+	const currentClean = (document.title || '').replace(/^\[CB:[^\]]*\]\s*/i, '').trim();
+	document.title = currentClean || PmCb.baseTitle || 'Forge of Empires';
+};
+
+PmCb.getGameNowSec = function () {
+	try {
+		const fh = (typeof FH !== 'undefined') ? FH : window.FH;
+		if (fh && fh.GameTime && typeof fh.GameTime.get === 'function') {
+			const t = Number(fh.GameTime.get());
+			if (Number.isFinite(t) && t > 1000000000) return t;
+		}
+	} catch (_) {}
+	return Math.floor(Date.now() / 1000);
+};
+
+PmCb.formatCountdown = function (remainingSec) {
+	if (!Number.isFinite(remainingSec) || remainingSec <= 0) return 'OTEVŘENO';
+	const total = Math.ceil(remainingSec);
+	const h = Math.floor(total / 3600);
+	const m = Math.floor((total % 3600) / 60);
+	const s = total % 60;
+	const pad = (n) => (n < 10 ? '0' + n : String(n));
+	if (h > 0) return `${h}:${pad(m)}:${pad(s)}`;
+	return `${pad(m)}:${pad(s)}`;
+};
+
+PmCb.audioCtx = null;
+
+PmCb.playTone = function (kind) {
+	if (!PmCb.settings.soundEnabled) return;
+	try {
+		const AudioContextCls = window.AudioContext || window.webkitAudioContext;
+		if (!AudioContextCls) return;
+		if (!PmCb.audioCtx) PmCb.audioCtx = new AudioContextCls();
+		const ctx = PmCb.audioCtx;
+		if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+
+		const patterns = {
+			start: [{ f: 660, d: 0.08, t: 0 }, { f: 880, d: 0.11, t: 0.1 }],
+			next: [{ f: 587, d: 0.09, t: 0 }, { f: 523, d: 0.11, t: 0.11 }],
+			stop: [{ f: 440, d: 0.14, t: 0 }, { f: 330, d: 0.18, t: 0.16 }, { f: 262, d: 0.24, t: 0.36 }],
+			calib: [{ f: 784, d: 0.08, t: 0 }]
+		};
+		const notes = patterns[kind] || patterns.calib;
+		const now = ctx.currentTime;
+
+		for (const n of notes) {
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.type = kind === 'stop' ? 'sawtooth' : 'sine';
+			osc.frequency.setValueAtTime(n.f, now + n.t);
+			gain.gain.setValueAtTime(0.08, now + n.t);
+			gain.gain.exponentialRampToValueAtTime(0.001, now + n.t + n.d);
+			osc.connect(gain);
+			gain.connect(ctx.destination);
+			osc.start(now + n.t);
+			osc.stop(now + n.t + n.d + 0.02);
+		}
+	} catch (_) {}
+};
+
+PmCb.injectStyles = function () {
+	if (document.getElementById('pm-cb-stit-styles')) return;
+	const style = document.createElement('style');
+	style.id = 'pm-cb-stit-styles';
+	style.textContent = `
+		#pm-cb-panel {
+			--pmcb-bg: rgba(17, 24, 39, 0.94);
+			--pmcb-surface: rgba(31, 41, 55, 0.92);
+			--pmcb-border: rgba(245, 158, 11, 0.55);
+			--pmcb-text: #f9fafb;
+			--pmcb-muted: #9ca3af;
+			--pmcb-accent: #f59e0b;
+			--pmcb-ok: #10b981;
+			--pmcb-warn: #f59e0b;
+			--pmcb-err: #ef4444;
+			position: fixed;
+			z-index: 999990;
+			width: 306px;
+			background: var(--pmcb-bg);
+			color: var(--pmcb-text);
+			border: 1.5px solid var(--pmcb-border);
+			border-radius: 10px;
+			box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+			font: 500 12px/1.38 "Segoe UI", system-ui, -apple-system, sans-serif;
+			user-select: none;
+			backdrop-filter: blur(8px);
+		}
+		@media (prefers-color-scheme: light) {
+			#pm-cb-panel {
+				--pmcb-bg: rgba(248, 250, 252, 0.95);
+				--pmcb-surface: rgba(226, 232, 240, 0.9);
+				--pmcb-border: rgba(217, 119, 6, 0.65);
+				--pmcb-text: #0f172a;
+				--pmcb-muted: #475569;
+				--pmcb-accent: #d97706;
+				--pmcb-ok: #059669;
+				--pmcb-warn: #d97706;
+				--pmcb-err: #dc2626;
+			}
+		}
+		#pm-cb-panel.pmcb-minimized { width: 226px; }
+		#pm-cb-panel.pmcb-minimized .pmcb-body { display: none; }
+		.pmcb-head {
+			display: flex; align-items: center; justify-content: space-between;
+			padding: 7px 10px; cursor: move;
+			border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+			font-weight: 700; font-size: 12.5px;
+		}
+		.pmcb-minimized .pmcb-head { border-bottom: 0; }
+		.pmcb-head-left { display: flex; align-items: center; gap: 6px; }
+		.pmcb-dot { width: 9px; height: 9px; border-radius: 50%; background: #6b7280; flex-shrink: 0; }
+		.pmcb-dot.ok { background: var(--pmcb-ok); box-shadow: 0 0 8px var(--pmcb-ok); }
+		.pmcb-dot.warn { background: var(--pmcb-warn); box-shadow: 0 0 8px var(--pmcb-warn); }
+		.pmcb-dot.err { background: var(--pmcb-err); box-shadow: 0 0 8px var(--pmcb-err); }
+		.pmcb-icon-btn {
+			background: transparent; color: var(--pmcb-text); border: 0;
+			cursor: pointer; font-size: 13px; padding: 2px 5px; border-radius: 4px;
+		}
+		.pmcb-icon-btn:hover { background: var(--pmcb-surface); }
+		.pmcb-body { padding: 8px 10px 9px; display: flex; flex-direction: column; gap: 7px; }
+		.pmcb-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+		.pmcb-card {
+			background: var(--pmcb-surface); border-radius: 7px; padding: 6px 8px;
+			display: flex; flex-direction: column; gap: 4px;
+		}
+		.pmcb-status { font-weight: 700; font-size: 11.5px; word-break: break-word; }
+		.pmcb-sub { font-size: 11px; color: var(--pmcb-muted); }
+		.pmcb-badge {
+			display: inline-block; padding: 1px 6px; border-radius: 999px;
+			font-weight: 700; font-size: 11px; background: rgba(148,163,184,0.2);
+		}
+		.pmcb-badge.ok { background: rgba(16, 185, 129, 0.22); color: var(--pmcb-ok); }
+		.pmcb-badge.warn { background: rgba(245, 158, 11, 0.22); color: var(--pmcb-warn); }
+		.pmcb-badge.err { background: rgba(239, 68, 68, 0.22); color: var(--pmcb-err); }
+		.pmcb-btn {
+			cursor: pointer; border: 0; border-radius: 6px; padding: 6px 9px;
+			font: 700 12px/1.2 inherit; transition: filter 0.12s;
+		}
+		.pmcb-btn:hover { filter: brightness(1.08); }
+		.pmcb-btn-arm { background: var(--pmcb-ok); color: #fff; width: 100%; }
+		.pmcb-btn-arm.armed { background: var(--pmcb-err); }
+		.pmcb-btn-sec { background: var(--pmcb-surface); color: var(--pmcb-text); border: 1px solid rgba(148,163,184,0.3); font-size: 11px; padding: 4px 7px; }
+		.pmcb-input, .pmcb-select {
+			background: var(--pmcb-bg); color: var(--pmcb-text);
+			border: 1px solid rgba(148,163,184,0.38); border-radius: 5px;
+			padding: 2px 5px; font: 600 11.5px inherit;
+		}
+		.pmcb-input { width: 52px; text-align: center; }
+		.pmcb-targets { max-height: 126px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+		.pmcb-trow {
+			display: flex; align-items: center; justify-content: space-between; gap: 4px;
+			padding: 3px 6px; border-radius: 5px; background: rgba(148,163,184,0.1); font-size: 11px;
+		}
+		.pmcb-trow.active { outline: 1.5px solid var(--pmcb-ok); background: rgba(16,185,129,0.14); }
+		.pmcb-foot { font-size: 10px; color: var(--pmcb-muted); text-align: center; padding-top: 2px; }
+	`;
+	document.head.appendChild(style);
+};
+
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
+PmCb.MAP_LABELS = {
+	volcano_archipelago: 'Sopka (ABCD)',
+	waterfall_archipelago: 'Vodopád (X1X + A–F)'
+};
+
+PmCb.WATERFALL_RADIAL_PUSH = 0.77;
+PmCb.WATERFALL_MODEL_SCALE = 120.0;
+
+PmCb.SECTOR_DB = {
+	volcano_archipelago: [
+		{ id: 0, short: 'A1M', name: 'A1: Mati Tudokk', x: 1249, y: 816, connections: [1,3,4,5] },
+		{ id: 1, short: 'B1O', name: 'B1: Ofrus Remyr', x: 1327, y: 996, connections: [0,2,6,7] },
+		{ id: 2, short: 'C1N', name: 'C1: Niali Diath', x: 1064, y: 1011, connections: [1,3,8,9] },
+		{ id: 3, short: 'D1B', name: 'D1: Brurat Andgiry', x: 1064, y: 838, connections: [0,2,10,11] },
+		{ id: 4, short: 'A2S', name: 'A2: Sladisk Icro', x: 1269, y: 629, connections: [0,5,11,12,13] },
+		{ id: 5, short: 'A2T', name: 'A2: Tevomospa', x: 1482, y: 752, connections: [0,4,6,14,15] },
+		{ id: 6, short: 'B2S', name: 'B2: Subeblic', x: 1541, y: 984, connections: [1,5,7,16,17] },
+		{ id: 7, short: 'B2T', name: 'B2: Taspac', x: 1375, y: 1197, connections: [1,6,8,18,19] },
+		{ id: 8, short: 'C2S', name: 'C2: Shadsterning', x: 1052, y: 1217, connections: [2,7,9,20,21] },
+		{ id: 9, short: 'C2T', name: 'C2: Tayencoria', x: 878, y: 1063, connections: [2,8,10,22,23] },
+		{ id: 10, short: 'D2S', name: 'D2: Slandmonii', x: 791, y: 794, connections: [3,9,11,24,25] },
+		{ id: 11, short: 'D2T', name: 'D2: Tachmazer', x: 974, y: 658, connections: [3,4,10,26,27] },
+		{ id: 12, short: 'A3V', name: 'A3: Vobolize', x: 1218, y: 479, connections: [4,13,27,28,29] },
+		{ id: 13, short: 'A3X', name: 'A3: Xemga', x: 1407, y: 523, connections: [4,12,14,30,31] },
+		{ id: 14, short: 'A3Y', name: 'A3: Yelili', x: 1592, y: 574, connections: [5,13,15,32,33] },
+		{ id: 15, short: 'A3Z', name: 'A3: Zamva', x: 1693, y: 710, connections: [5,14,16,34,35] },
+		{ id: 16, short: 'B3V', name: 'B3: Vishrain', x: 1721, y: 889, connections: [6,15,17,36,37] },
+		{ id: 17, short: 'B3X', name: 'B3: Xidorpupo', x: 1800, y: 1241, connections: [6,16,18,38,39] },
+		{ id: 18, short: 'B3Y', name: 'B3: Yepadlic', x: 1710, y: 1364, connections: [7,17,19,40,41] },
+		{ id: 19, short: 'B3Z', name: 'B3: Zilsier', x: 1528, y: 1401, connections: [7,18,20,42,43] },
+		{ id: 20, short: 'C3V', name: 'C3: Vilipne', x: 1132, y: 1382, connections: [8,19,21,44,45] },
+		{ id: 21, short: 'C3X', name: 'C3: Xistan', x: 851, y: 1343, connections: [8,20,22,46,47] },
+		{ id: 22, short: 'C3Y', name: 'C3: Yeraim', x: 656, y: 1220, connections: [9,21,23,48,49] },
+		{ id: 23, short: 'C3Z', name: 'C3: Zeaslo', x: 569, y: 1050, connections: [9,22,24,50,51] },
+		{ id: 24, short: 'D3V', name: 'D3: Verdebu', x: 592, y: 824, connections: [10,23,25,52,53] },
+		{ id: 25, short: 'D3X', name: 'D3: Xiwait', x: 628, y: 636, connections: [10,24,26,54,55] },
+		{ id: 26, short: 'D3Y', name: 'D3: Yerat', x: 788, y: 520, connections: [11,25,27,56,57] },
+		{ id: 27, short: 'D3Z', name: 'D3: Zilgypt', x: 1025, y: 484, connections: [11,12,26,58,59] },
+		{ id: 28, short: 'A4A', name: 'A4: Aithmirash', x: 1176, y: 310, connections: [12,29,59] },
+		{ id: 29, short: 'A4B', name: 'A4: Bangma Mynia', x: 1337, y: 316, connections: [12,28,30] },
+		{ id: 30, short: 'A4C', name: 'A4: Cuatishca', x: 1473, y: 354, connections: [13,29,31] },
+		{ id: 31, short: 'A4D', name: 'A4: Dilandmoor', x: 1591, y: 391, connections: [13,30,32] },
+		{ id: 32, short: 'A4E', name: 'A4: Eda Monwe', x: 1723, y: 398, connections: [14,31,33] },
+		{ id: 33, short: 'A4F', name: 'A4: Frimoandbada', x: 1839, y: 477, connections: [14,32,34] },
+		{ id: 34, short: 'A4G', name: 'A4: Gosolastan', x: 1962, y: 590, connections: [15,33,35] },
+		{ id: 35, short: 'A4H', name: 'A4: Hasaint', x: 2047, y: 688, connections: [15,34,36] },
+		{ id: 36, short: 'B4A', name: 'B4: Aguime', x: 1970, y: 842, connections: [16,35,37] },
+		{ id: 37, short: 'B4B', name: 'B4: Bliclatan', x: 1900, y: 1000, connections: [16,36,38] },
+		{ id: 38, short: 'B4C', name: 'B4: Capepesk', x: 2088, y: 1176, connections: [17,37,39] },
+		{ id: 39, short: 'B4D', name: 'B4: Dalomstates', x: 2138, y: 1361, connections: [17,38,40] },
+		{ id: 40, short: 'B4E', name: 'B4: Engthio', x: 2113, y: 1504, connections: [18,39,41] },
+		{ id: 41, short: 'B4F', name: 'B4: Fradistaro', x: 1951, y: 1590, connections: [18,40,42] },
+		{ id: 42, short: 'B4G', name: 'B4: Goima', x: 1735, y: 1605, connections: [19,41,43] },
+		{ id: 43, short: 'B4H', name: 'B4: Hranreka', x: 1416, y: 1454, connections: [19,42,44] },
+		{ id: 44, short: 'C4A', name: 'C4: Andgalbou', x: 1240, y: 1521, connections: [20,43,45] },
+		{ id: 45, short: 'C4B', name: 'C4: Bangne Casau', x: 1015, y: 1601, connections: [20,44,46] },
+		{ id: 46, short: 'C4C', name: 'C4: Cagalpo', x: 808, y: 1586, connections: [21,45,47] },
+		{ id: 47, short: 'C4D', name: 'C4: Denwana', x: 686, y: 1532, connections: [21,46,48] },
+		{ id: 48, short: 'C4E', name: 'C4: Eastkiabumi', x: 455, y: 1410, connections: [22,47,49] },
+		{ id: 49, short: 'C4F', name: 'C4: Francedian', x: 304, y: 1318, connections: [22,48,50] },
+		{ id: 50, short: 'C4G', name: 'C4: Guayla', x: 257, y: 1182, connections: [23,49,51] },
+		{ id: 51, short: 'C4H', name: 'C4: Hoguay', x: 267, y: 1011, connections: [23,50,52] },
+		{ id: 52, short: 'D4A', name: 'D4: Arasruhana', x: 429, y: 851, connections: [24,51,53] },
+		{ id: 53, short: 'D4B', name: 'D4: Basainti', x: 300, y: 718, connections: [24,52,54] },
+		{ id: 54, short: 'D4C', name: 'D4: Camehermenle', x: 415, y: 600, connections: [25,53,55] },
+		{ id: 55, short: 'D4D', name: 'D4: Dabiala', x: 398, y: 465, connections: [25,54,56] },
+		{ id: 56, short: 'D4E', name: 'D4: Enggreboka', x: 507, y: 361, connections: [26,55,57] },
+		{ id: 57, short: 'D4F', name: 'D4: Finnited', x: 723, y: 311, connections: [26,56,58] },
+		{ id: 58, short: 'D4G', name: 'D4: Guayre Bhugera', x: 878, y: 252, connections: [27,57,59] },
+		{ id: 59, short: 'D4H', name: 'D4: Honbo', x: 1042, y: 302, connections: [27,28,58] }
+	],
+	waterfall_archipelago: [
+		{ id: 0, short: 'X1X', name: 'X1X: Elleorus', x: 9, y: 9, connections: [1,2,3,4,5,6] },
+		{ id: 1, short: 'A2A', name: 'A2A: Flunnipia', x: 9, y: 7, connections: [0,2,6,7,8,18] },
+		{ id: 2, short: 'B2A', name: 'B2A: Achinata', x: 11, y: 8, connections: [0,1,3,8,9,10] },
+		{ id: 3, short: 'C2A', name: 'C2A: Enudran', x: 11, y: 10, connections: [0,2,4,10,11,12] },
+		{ id: 4, short: 'D2A', name: 'D2A: Zebbeasos', x: 9, y: 11, connections: [0,3,5,12,13,14] },
+		{ id: 5, short: 'E2A', name: 'E2A: Appatinaka', x: 7, y: 10, connections: [0,4,6,14,15,16] },
+		{ id: 6, short: 'F2A', name: 'F2A: Kracciarhia', x: 7, y: 8, connections: [0,1,5,16,17,18] },
+		{ id: 7, short: 'A3A', name: 'A3A: Micianary', x: 9, y: 5, connections: [1,8,18,19,20,36] },
+		{ id: 8, short: 'A3B', name: 'A3B: Sheaggasia', x: 11, y: 6, connections: [1,2,7,9,20,21] },
+		{ id: 9, short: 'B3A', name: 'B3A: Birrathan', x: 13, y: 7, connections: [2,8,10,21,22,23] },
+		{ id: 10, short: 'B3B', name: 'B3B: Phiodeanet', x: 13, y: 9, connections: [2,3,9,11,23,24] },
+		{ id: 11, short: 'C3A', name: 'C3A: Ioppiorion', x: 13, y: 11, connections: [3,10,12,24,25,26] },
+		{ id: 12, short: 'C3B', name: 'C3B: Acyalyn', x: 11, y: 12, connections: [3,4,11,13,26,27] },
+		{ id: 13, short: 'D3A', name: 'D3A: Giobbolas', x: 9, y: 13, connections: [4,12,14,27,28,29] },
+		{ id: 14, short: 'D3B', name: 'D3B: Briocealyn', x: 7, y: 12, connections: [4,5,13,15,29,30] },
+		{ id: 15, short: 'E3A', name: 'E3A: Joviolmond', x: 5, y: 11, connections: [5,14,16,30,31,32] },
+		{ id: 16, short: 'E3B', name: 'E3B: Ciobiathis', x: 5, y: 9, connections: [5,6,15,17,32,33] },
+		{ id: 17, short: 'F3A', name: 'F3A: Preammirune', x: 5, y: 7, connections: [6,16,18,33,34,35] },
+		{ id: 18, short: 'F3B', name: 'F3B: Exoryme', x: 7, y: 6, connections: [1,6,7,17,35,36] },
+		{ id: 19, short: 'A4A', name: 'A4A: Phiossiania', x: 9, y: 3, connections: [7,20,36,37,38,60] },
+		{ id: 20, short: 'A4B', name: 'A4B: Klitimelan', x: 11, y: 4, connections: [7,8,19,21,38,39] },
+		{ id: 21, short: 'A4C', name: 'A4C: Ioclequey', x: 13, y: 5, connections: [8,9,20,22,39,40] },
+		{ id: 22, short: 'B4A', name: 'B4A: Lastaruz', x: 15, y: 6, connections: [9,21,23,40,41,42] },
+		{ id: 23, short: 'B4B', name: 'B4B: Ecceacyre', x: 15, y: 8, connections: [9,10,22,24,42,43] },
+		{ id: 24, short: 'B4C', name: 'B4C: Yastalyn', x: 15, y: 10, connections: [10,11,23,25,43,44] },
+		{ id: 25, short: 'C4A', name: 'C4A: Chobbiabis', x: 15, y: 12, connections: [11,24,26,44,45,46] },
+		{ id: 26, short: 'C4B', name: 'C4B: Mioccijan', x: 13, y: 13, connections: [11,12,25,27,46,47] },
+		{ id: 27, short: 'C4C', name: 'C4C: Cheabenium', x: 11, y: 14, connections: [12,13,26,28,47,48] },
+		{ id: 28, short: 'D4A', name: 'D4A: Diodiriel', x: 9, y: 15, connections: [13,27,29,48,49,50] },
+		{ id: 29, short: 'D4B', name: 'D4B: Driqela', x: 7, y: 14, connections: [13,14,28,30,50,51] },
+		{ id: 30, short: 'D4C', name: 'D4C: Gakiaran', x: 5, y: 13, connections: [14,15,29,31,51,52] },
+		{ id: 31, short: 'E4A', name: 'E4A: Phulotora', x: 3, y: 12, connections: [15,30,32,52,53,54] },
+		{ id: 32, short: 'E4B', name: 'E4B: Iccothaer', x: 3, y: 10, connections: [15,16,31,33,54,55] },
+		{ id: 33, short: 'E4C', name: 'E4C: Ohephere', x: 3, y: 8, connections: [16,17,32,34,55,56] },
+		{ id: 34, short: 'F4A', name: 'F4A: Xioceomos', x: 3, y: 6, connections: [17,33,35,56,57,58] },
+		{ id: 35, short: 'F4B', name: 'F4B: Oglilyn', x: 5, y: 5, connections: [17,18,34,36,58,59] },
+		{ id: 36, short: 'F4C', name: 'F4C: Omialanto', x: 7, y: 4, connections: [7,18,19,35,59,60] },
+		{ id: 37, short: 'A5A', name: 'A5A: Appiatoph', x: 9, y: 1, connections: [19,38,60] },
+		{ id: 38, short: 'A5B', name: 'A5B: Cuchrarahe', x: 11, y: 2, connections: [19,20,37,39] },
+		{ id: 39, short: 'A5C', name: 'A5C: Eokkirune', x: 13, y: 3, connections: [20,21,38,40] },
+		{ id: 40, short: 'A5D', name: 'A5D: Iyoriyaz', x: 15, y: 4, connections: [21,22,39,41] },
+		{ id: 41, short: 'B5A', name: 'B5A: Strennearial', x: 17, y: 5, connections: [22,40,42] },
+		{ id: 42, short: 'B5B', name: 'B5B: Atherathios', x: 17, y: 7, connections: [22,23,41,43] },
+		{ id: 43, short: 'B5C', name: 'B5C: Xeaxudin', x: 17, y: 9, connections: [23,24,42,44] },
+		{ id: 44, short: 'B5D', name: 'B5D: Stronolyn', x: 17, y: 11, connections: [24,25,43,45] },
+		{ id: 45, short: 'C5A', name: 'C5A: Stuckodod', x: 17, y: 13, connections: [25,44,46] },
+		{ id: 46, short: 'C5B', name: 'C5B: Kazazriel', x: 15, y: 14, connections: [25,26,45,47] },
+		{ id: 47, short: 'C5C', name: 'C5C: Pilitallios', x: 13, y: 15, connections: [26,27,46,48] },
+		{ id: 48, short: 'C5D', name: 'C5D: Xishotish', x: 11, y: 16, connections: [27,28,47,49] },
+		{ id: 49, short: 'D5A', name: 'D5A: Gegleadore', x: 9, y: 17, connections: [28,48,50] },
+		{ id: 50, short: 'D5B', name: 'D5B: Wrorrulan', x: 7, y: 16, connections: [28,29,49,51] },
+		{ id: 51, short: 'D5C', name: 'D5C: Cleoseotophy', x: 5, y: 15, connections: [29,30,50,52] },
+		{ id: 52, short: 'D5D', name: 'D5D: Equioque', x: 3, y: 14, connections: [30,31,51,53] },
+		{ id: 53, short: 'E5A', name: 'E5A: Eatutiar', x: 1, y: 13, connections: [31,52,54] },
+		{ id: 54, short: 'E5B', name: 'E5B: Kaweariael', x: 1, y: 11, connections: [31,32,53,55] },
+		{ id: 55, short: 'E5C', name: 'E5C: Yossiryon', x: 1, y: 9, connections: [32,33,54,56] },
+		{ id: 56, short: 'E5D', name: 'E5D: Ecladorth', x: 1, y: 7, connections: [33,34,55,57] },
+		{ id: 57, short: 'F5A', name: 'F5A: Udriomond', x: 1, y: 5, connections: [34,56,58] },
+		{ id: 58, short: 'F5B', name: 'F5B: Kreamenon', x: 3, y: 4, connections: [34,35,57,59] },
+		{ id: 59, short: 'F5C', name: 'F5C: Jokuthriaz', x: 5, y: 3, connections: [35,36,58,60] },
+		{ id: 60, short: 'F5D', name: 'F5D: Gleoleaterra', x: 7, y: 2, connections: [19,36,37,59] }
+	]
+};
+
+PmCb.getMapMeta = function (mapId) {
+	return PmCb.SECTOR_DB[mapId] || null;
+};
+
+PmCb.getSectorMeta = function (mapId, provId) {
+	const list = PmCb.getMapMeta(mapId);
+	if (!list) return null;
+	const id = Number(provId) || 0;
+	return list[id] || list.find((s) => s.id === id) || null;
+};
+
+PmCb.getModelCoords = function (mapId, provId) {
+	const meta = PmCb.getSectorMeta(mapId, provId);
+	if (!meta) return null;
+	if (mapId === 'volcano_archipelago') {
+		return { mx: meta.x, my: meta.y };
+	}
+	const dx0 = (meta.x - 9.0) * (Math.sqrt(3) / 2.0);
+	const dy0 = (meta.y - 9.0);
+	const r = Math.hypot(dx0, dy0);
+	let ux = 0;
+	let uy = 0;
+	if (r > 0) {
+		const factor = (r + PmCb.WATERFALL_RADIAL_PUSH) / r;
+		ux = dx0 * factor;
+		uy = dy0 * factor;
+	}
+	return {
+		mx: 1000.0 + ux * PmCb.WATERFALL_MODEL_SCALE,
+		my: 1000.0 + uy * PmCb.WATERFALL_MODEL_SCALE
+	};
+};
+
+PmCb.getDefaultCalibSectors = function (mapId) {
+	if (mapId === 'volcano_archipelago') {
+		return { p1Id: 24, p2Id: 14, p3Id: 18 };
+	}
+	return { p1Id: 34, p2Id: 19, p3Id: 26 };
+};
+
+PmCb.getMapCalibration = function (mapId) {
+	if (!mapId) return null;
+	const c = PmCb.calibStore.maps[mapId];
+	if (!c || !Number.isFinite(c.scaleX) || !Number.isFinite(c.scaleY)) return null;
+	return c;
+};
+
+PmCb.computeCalibrationFrom3Points = function (mapId, p1Id, pt1, p2Id, pt2, p3Id, pt3) {
+	const m1 = PmCb.getModelCoords(mapId, p1Id);
+	const m2 = PmCb.getModelCoords(mapId, p2Id);
+	const m3 = PmCb.getModelCoords(mapId, p3Id);
+	if (!m1 || !m2 || !m3) {
+		return { ok: false, error: 'Neplatné sektory pro výpočet kalibrace.' };
+	}
+	const dmx = m2.mx - m1.mx;
+	const dmy = m2.my - m1.my;
+	if (Math.abs(dmx) < 80 || Math.abs(dmy) < 80) {
+		return { ok: false, error: 'Body 1 a 2 musí být od sebe dostatečně vzdálené vodorovně i svisle.' };
+	}
+	const scaleX = (pt2.x - pt1.x) / dmx;
+	const scaleY = (pt2.y - pt1.y) / dmy;
+	if (scaleX < 0.3 || scaleX > 2.6 || scaleY < 0.3 || scaleY > 2.6) {
+		return { ok: false, error: `Podezřelé měřítko (${scaleX.toFixed(2)} / ${scaleY.toFixed(2)}) — zkontroluj vybrané sektory.` };
+	}
+	const offsetL = pt1.x - scaleX * m1.mx;
+	const offsetT = pt1.y - scaleY * m1.my;
+	const offsetR = pt3.x - scaleX * m3.mx;
+	const offsetB = pt3.y - scaleY * m3.my;
+
+	const calib = {
+		scaleX: Number(scaleX.toFixed(5)),
+		scaleY: Number(scaleY.toFixed(5)),
+		offsetL: Number(offsetL.toFixed(1)),
+		offsetR: Number(offsetR.toFixed(1)),
+		offsetT: Number(offsetT.toFixed(1)),
+		offsetB: Number(offsetB.toFixed(1)),
+		updatedAt: Date.now()
+	};
+	PmCb.calibStore.maps[mapId] = calib;
+	PmCb.saveCalibStore();
+	return { ok: true, calib };
+};
+
+PmCb.getSectorOffset = function (mapId, provId) {
+	const key = `${mapId}:${Number(provId) || 0}`;
+	const off = PmCb.calibStore.sectorOffsets[key];
+	if (!off) return { dx: 0, dy: 0 };
+	return { dx: Number(off.dx) || 0, dy: Number(off.dy) || 0 };
+};
+
+PmCb.setSectorOffset = function (mapId, provId, dx, dy) {
+	const key = `${mapId}:${Number(provId) || 0}`;
+	const ndx = Math.round(Number(dx) || 0);
+	const ndy = Math.round(Number(dy) || 0);
+	if (ndx === 0 && ndy === 0) {
+		delete PmCb.calibStore.sectorOffsets[key];
+	} else {
+		PmCb.calibStore.sectorOffsets[key] = { dx: ndx, dy: ndy };
+	}
+	PmCb.saveCalibStore();
+};
+
+PmCb.getViewportScreenOrigin = function () {
+	const chromeTop = Math.max(0, (window.outerHeight || 1032) - (window.innerHeight || 945));
+	const chromeLeft = Math.max(0, Math.round(((window.outerWidth || 1920) - (window.innerWidth || 1920)) / 2));
+	return {
+		originX: (window.screenX || 0) + chromeLeft,
+		originY: (window.screenY || 0) + chromeTop,
+		viewW: window.innerWidth || 1920,
+		viewH: window.innerHeight || 945
+	};
+};
+
+PmCb.isScreenPointSafe = function (screenX, screenY) {
+	const vp = PmCb.getViewportScreenOrigin();
+	const cx = screenX - vp.originX;
+	const cy = screenY - vp.originY;
+
+	if (cx < 105 || cx > vp.viewW - 105) return false;
+	if (cy < 76 || cy > vp.viewH - 66) return false;
+	if (cx >= vp.viewW / 2 - 125 && cx <= vp.viewW / 2 + 125 && cy < 130) return false;
+	if (cx < 355 && cy > vp.viewH - 175) return false;
+
+	const panel = document.getElementById('pm-cb-panel');
+	if (panel && panel.offsetParent !== null) {
+		const r = panel.getBoundingClientRect();
+		const px1 = vp.originX + r.left - 14;
+		const py1 = vp.originY + r.top - 14;
+		const px2 = vp.originX + r.right + 14;
+		const py2 = vp.originY + r.bottom + 14;
+		if (screenX >= px1 && screenX <= px2 && screenY >= py1 && screenY <= py2) {
+			return false;
+		}
+	}
+	return true;
+};
+
+PmCb.resolveSectorScreenTarget = function (mapId, provId) {
+	const calib = PmCb.getMapCalibration(mapId);
+	if (!calib) return { ok: false, error: 'NO_CALIB' };
+	const model = PmCb.getModelCoords(mapId, provId);
+	if (!model) return { ok: false, error: 'NO_SECTOR' };
+
+	const fine = PmCb.getSectorOffset(mapId, provId);
+	const stops = [
+		{ code: 'LT', ox: calib.offsetL, oy: calib.offsetT, isMid: false },
+		{ code: 'RT', ox: calib.offsetR, oy: calib.offsetT, isMid: false },
+		{ code: 'LB', ox: calib.offsetL, oy: calib.offsetB, isMid: false },
+		{ code: 'RB', ox: calib.offsetR, oy: calib.offsetB, isMid: false }
+	];
+
+	const travelY = Math.round(calib.offsetT - calib.offsetB);
+	if (travelY > 360) {
+		const midShift = Math.min(560, Math.round(travelY / 2));
+		const offsetM = calib.offsetT - midShift;
+		stops.push({ code: `LM_${midShift}`, ox: calib.offsetL, oy: offsetM, isMid: true });
+		stops.push({ code: `RM_${midShift}`, ox: calib.offsetR, oy: offsetM, isMid: true });
+	}
+
+	const vp = PmCb.getViewportScreenOrigin();
+	const idealX = vp.originX + Math.round(vp.viewW * 0.5);
+	const idealY = vp.originY + Math.round(vp.viewH * 0.49);
+
+	const candidates = stops.map((st) => {
+		const sx = Math.round(calib.scaleX * model.mx + st.ox + fine.dx);
+		const sy = Math.round(calib.scaleY * model.my + st.oy + fine.dy);
+		const safe = PmCb.isScreenPointSafe(sx, sy);
+		const dist = Math.hypot(sx - idealX, sy - idealY)
+			+ (st.isMid ? 55 : 0)
+			- (PmCb.state.currentCameraStop === st.code ? 35 : 0);
+		return { stopCode: st.code, screenX: sx, screenY: sy, safe, score: dist };
+	});
+
+	candidates.sort((a, b) => {
+		if (a.safe !== b.safe) return a.safe ? -1 : 1;
+		return a.score - b.score;
+	});
+
+	const best = candidates[0];
+	return {
+		ok: true,
+		stopCode: best.stopCode,
+		screenX: best.screenX,
+		screenY: best.screenY,
+		safe: best.safe,
+		candidates
+	};
+};
+
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
+PmCb.normalizeProvince = function (raw, mapId, existing) {
+	if (!raw || typeof raw !== 'object') return existing || null;
+	const pid = Number(raw.id) || 0;
+	const meta = PmCb.getSectorMeta(mapId || PmCb.state.mapId, pid);
+	const prev = existing || {};
+
+	const ownerId = ('ownerId' in raw) ? raw.ownerId : prev.ownerId;
+	const isFullDto = raw.__class__ === 'GuildBattlegroundProvince';
+
+	let lockedUntil;
+	if ('lockedUntil' in raw) {
+		lockedUntil = raw.lockedUntil;
+	} else if (isFullDto) {
+		lockedUntil = undefined;
+	} else {
+		lockedUntil = prev.lockedUntil;
+	}
+
+	let conquestProgress;
+	if (Array.isArray(raw.conquestProgress)) {
+		conquestProgress = raw.conquestProgress;
+	} else if (isFullDto) {
+		conquestProgress = [];
+	} else {
+		conquestProgress = prev.conquestProgress || [];
+	}
+
+	let gainAttritionChance;
+	if (typeof raw.gainAttritionChance === 'number') {
+		gainAttritionChance = raw.gainAttritionChance;
+	} else if (ownerId !== undefined && ownerId === PmCb.state.ownParticipantId) {
+		gainAttritionChance = 0;
+	} else if (!isFullDto && typeof prev.gainAttritionChance === 'number') {
+		gainAttritionChance = prev.gainAttritionChance;
+	} else {
+		gainAttritionChance = 100;
+	}
+
+	return {
+		id: pid,
+		short: meta ? meta.short : (raw.title || ('S' + pid)),
+		name: meta ? meta.name : (raw.name || raw.title || ('Sektor ' + pid)),
+		ownerId: ownerId,
+		lockedUntil: lockedUntil,
+		gainAttritionChance: gainAttritionChance,
+		conquestProgress: conquestProgress,
+		isSpawnSpot: Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot),
+		totalBuildingSlots: raw.totalBuildingSlots ?? prev.totalBuildingSlots ?? 0,
+		usedBuildingSlots: raw.usedBuildingSlots ?? prev.usedBuildingSlots ?? 0
+	};
+};
+
+PmCb.ingestBattleground = function (bg) {
+	if (!bg || !bg.map) return;
+	const mapId = bg.map.id || PmCb.state.mapId;
+	PmCb.state.mapId = mapId;
+	PmCb.state.activeMap = 'gg';
+
+	const fh = (typeof FH !== 'undefined') ? FH : window.FH;
+	let ownPid = bg.currentParticipantId;
+	if (ownPid === undefined && Array.isArray(bg.battlegroundParticipants)) {
+		const ownEntry = bg.battlegroundParticipants.find((p) => p && p.clan && p.clan.id === fh?.Guild?.ID);
+		if (ownEntry) ownPid = ownEntry.participantId;
+	}
+	if (ownPid !== undefined) {
+		PmCb.state.ownParticipantId = ownPid;
+	}
+
+	const nextProvs = {};
+	const rawProvs = Array.isArray(bg.map.provinces) ? bg.map.provinces : [];
+	for (let i = 0; i < rawProvs.length; i++) {
+		const rp = rawProvs[i];
+		if (!rp) continue;
+		const pid = (rp.id !== undefined) ? (Number(rp.id) || 0) : i;
+		const withId = (rp.id !== undefined) ? rp : Object.assign({ id: pid }, rp);
+		nextProvs[pid] = PmCb.normalizeProvince(withId, mapId, PmCb.state.provinces[pid]);
+	}
+	PmCb.state.provinces = nextProvs;
+
+	const nextSignals = {};
+	if (Array.isArray(bg.battlegroundParticipants)) {
+		const ownPart = bg.battlegroundParticipants.find((p) => p && p.participantId === PmCb.state.ownParticipantId);
+		if (ownPart && Array.isArray(ownPart.signals)) {
+			for (const sig of ownPart.signals) {
+				if (!sig) continue;
+				const spid = Number(sig.provinceId) || 0;
+				if ((sig.signal === 'focus' || sig.signal === 'ignore') && nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) {
+					nextSignals[spid] = sig.signal;
+				}
+			}
+		}
+	}
+	for (const rp of rawProvs) {
+		if (rp && (rp.signal === 'focus' || rp.signal === 'ignore')) {
+			const spid = Number(rp.id) || 0;
+			if (nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) {
+				nextSignals[spid] = rp.signal;
+			}
+		}
+	}
+	PmCb.state.signals = nextSignals;
+
+	if (bg.playerParticipant) {
+		PmCb.ingestPlayerParticipant(bg.playerParticipant);
+	} else if (bg.currentPlayerParticipant) {
+		PmCb.ingestPlayerParticipant(bg.currentPlayerParticipant);
+	}
+
+	if (PmCb.state.phase !== 'STOPPED' && !PmCb.state.userPaused) {
+		PmCb.state.armed = true;
+	}
+	PmCb.evaluateAutopilot();
+	if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+};
+
+PmCb.ingestPlayerParticipant = function (pp) {
+	if (!pp || typeof pp !== 'object') return;
+	if (typeof pp.activeTrial === 'number') {
+		PmCb.state.activeTrial = pp.activeTrial;
+	}
+	let level = null;
+	if (typeof pp.attrition === 'number') {
+		level = pp.attrition;
+	} else if (pp.attrition && typeof pp.attrition.level === 'number') {
+		level = pp.attrition.level;
+	}
+	if (level !== null && Number.isFinite(level)) {
+		PmCb.state.attrition = level;
+		PmCb.evaluateAutopilot();
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+	}
+};
+
+PmCb.ingestProvincesArray = function (arr) {
+	if (!Array.isArray(arr) || arr.length === 0) return;
+	const mapId = PmCb.state.mapId;
+	for (const item of arr) {
+		if (!item || typeof item !== 'object') continue;
+		const pid = Number(item.id) || 0;
+		const updated = PmCb.normalizeProvince(item, mapId, PmCb.state.provinces[pid]);
+		PmCb.state.provinces[pid] = updated;
+		if (updated.ownerId !== undefined && updated.ownerId === PmCb.state.ownParticipantId) {
+			delete PmCb.state.signals[pid];
+		}
+	}
+	PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+};
+
+PmCb.ingestSignalUpdate = function (sigData) {
+	if (!sigData || typeof sigData !== 'object') return;
+	if (sigData.action === 'province_conquered') {
+		for (const [k, prov] of Object.entries(PmCb.state.provinces)) {
+			if (prov && prov.ownerId === PmCb.state.ownParticipantId) {
+				delete PmCb.state.signals[Number(k) || 0];
+			}
+		}
+	} else if ('signal' in sigData || 'provinceId' in sigData) {
+		const pid = Number(sigData.provinceId) || 0;
+		if (sigData.signal === 'focus' || sigData.signal === 'ignore') {
+			PmCb.state.signals[pid] = sigData.signal;
+		} else {
+			delete PmCb.state.signals[pid];
+		}
+	}
+	PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+};
+
+PmCb.syncFromForgeHammerGlobals = function () {
+	try {
+		const fh = (typeof FH !== 'undefined') ? FH : window.FH;
+		if (fh && fh.ActiveMap) {
+			PmCb.state.activeMap = fh.ActiveMap;
+		}
+		const gf = (typeof GuildFights !== 'undefined') ? GuildFights : window.GuildFights;
+		if (gf && gf.MapData && gf.MapData.map && !PmCb.state.mapId) {
+			PmCb.ingestBattleground(gf.MapData);
+		}
+	} catch (_) {}
+};
+
+PmCb.attachProxyHooks = function () {
+	if (PmCb._hooksAttached) return true;
+	const fh = (typeof FH !== 'undefined') ? FH : window.FH;
+	if (!fh || !fh.proxy || typeof fh.proxy.addHandler !== 'function') return false;
+	PmCb._hooksAttached = true;
+
+	fh.proxy.addCustomHandler('ActiveMapUpdated', () => {
+		PmCb.state.activeMap = fh.ActiveMap || 'main';
+		if (PmCb.state.activeMap !== 'gg') {
+			PmCb.state.phase = 'IDLE';
+			PmCb.state.activeTargetId = null;
+			PmCb.restoreCleanTitle();
+		} else {
+			if (!PmCb.state.userPaused && PmCb.state.phase !== 'STOPPED') {
+				PmCb.state.armed = true;
+			}
+			PmCb.evaluateAutopilot();
+		}
+		if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
+	});
+
+	fh.proxy.addHandler('GuildBattlegroundService', 'all', (data) => {
+		if (!data) return;
+		const mth = data.requestMethod;
+		const rd = data.responseData;
+		if (mth === 'getBattleground') {
+			PmCb.ingestBattleground(rd);
+		} else if (mth === 'getPlayerParticipant') {
+			PmCb.ingestPlayerParticipant(rd);
+		} else if (mth === 'getProvinces' || Array.isArray(rd)) {
+			PmCb.ingestProvincesArray(rd);
+		} else if (rd && rd.attrition) {
+			PmCb.ingestPlayerParticipant(rd);
+		}
+	});
+
+	fh.proxy.addWsHandler('GuildBattlegroundService', 'all', (data) => {
+		if (!data) return;
+		const mth = data.requestMethod;
+		const rd = data.responseData;
+		if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
+			PmCb.ingestProvincesArray(rd);
+		} else if (mth === 'getAction' && rd?.action === 'province_conquered') {
+			PmCb.ingestSignalUpdate(rd);
+		} else if (rd && rd.attrition) {
+			PmCb.ingestPlayerParticipant(rd);
+		}
+	});
+
+	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'updateSignal', (data) => {
+		if (data && data.responseData) PmCb.ingestSignalUpdate(data.responseData);
+	});
+
+	fh.proxy.addHandler('GuildBattlegroundSignalsService', 'all', (data, postData) => {
+		if (data && data.responseData && typeof data.responseData === 'object' && 'signal' in data.responseData) {
+			PmCb.ingestSignalUpdate(data.responseData);
+			return;
+		}
+		const req = Array.isArray(postData) ? postData[0] : postData;
+		if (req && Array.isArray(req.requestData)) {
+			const [provId, sig] = req.requestData;
+			PmCb.ingestSignalUpdate({ provinceId: provId || 0, signal: sig || '' });
+		}
+	});
+
+	fh.proxy.addHandler('BattlefieldService', 'all', (data) => {
+		if (!data) return;
+		const mth = data.requestMethod;
+		const rd = data.responseData || {};
+
+		if (mth === 'getArmyPreview') {
+			if (PmCb.state.armed && PmCb.state.phase === 'OPEN' && PmCb.state.activeTargetId !== null) {
+				const check = PmCb.checkProvinceEligibility(PmCb.state.activeTargetId);
+				if (!check.ok) {
+					PmCb.triggerCloseAndNext(check.code);
+					return;
+				}
+				if (PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
+					PmCb.disarmWithStop(`OSLABENI_${PmCb.state.attrition}`);
+					return;
+				}
+				PmCb.state.phase = 'FIGHT';
+				PmCb.state.engagedProvinceId = PmCb.state.activeTargetId;
+				PmCb.state.fightEnteredAt = Date.now();
+				PmCb.state.lastBattleAt = Date.now();
+				PmCb.evaluateAutopilot();
+				if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+			}
+			return;
+		}
+
+		if (mth === 'startByBattleType') {
+			if ([901, 902].includes(rd.error_code)) {
+				if (PmCb.state.armed) PmCb.triggerCloseAndNext('SEKTOR_ZAVREN');
+				return;
+			}
+			if (rd.battleType?.type === 'battleground' || PmCb.state.activeMap === 'gg') {
+				PmCb.state.sessionFights += 1;
+				PmCb.state.lastBattleAt = Date.now();
+
+				if (rd.isAutoBattle === false || rd.state?.winnerBit === 2) {
+					if (PmCb.state.armed) {
+						PmCb.disarmWithStop('PROHRA_BITVY', 'STOP: Bitva nebyla vyhrána automatem — zkontroluj armádu!');
+					}
+					return;
+				}
+
+				if (PmCb.state.armed && rd.battleType && ('provinceId' in rd.battleType)) {
+					const foughtPid = Number(rd.battleType.provinceId) || 0;
+					if (PmCb.state.activeTargetId !== null && foughtPid !== PmCb.state.activeTargetId) {
+						const checkFought = PmCb.checkProvinceEligibility(foughtPid);
+						if (!checkFought.ok) {
+							PmCb.disarmWithStop(`SPATNY_SEKTOR_${foughtPid}`, `STOP: Otevřel se jiný sektor (ID ${foughtPid}) — uprav kalibraci!`);
+							return;
+						}
+						PmCb.state.activeTargetId = foughtPid;
+					}
+				}
+				PmCb.evaluateAutopilot();
+				if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+			}
+		}
+	});
+
+	PmCb.syncFromForgeHammerGlobals();
+	return true;
+};
+
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
+PmCb.UNLOCK_GRACE_MS = 400;
+PmCb.CLOSE_COOLDOWN_MS = 1400;
+PmCb.FIGHT_IDLE_RESET_MS = 9500;
+
+PmCb.isAdjacentToOwn = function (provId) {
+	const ownId = PmCb.state.ownParticipantId;
+	if (ownId === null || ownId === undefined) return false;
+	const meta = PmCb.getSectorMeta(PmCb.state.mapId, provId);
+	if (!meta || !Array.isArray(meta.connections)) return false;
+	for (const nid of meta.connections) {
+		const nProv = PmCb.state.provinces[nid];
+		if (nProv && nProv.ownerId === ownId) return true;
+	}
+	return false;
+};
+
+PmCb.getOwnProgress = function (prov) {
+	const ownId = PmCb.state.ownParticipantId;
+	const list = prov?.conquestProgress || [];
+	let ownProg = 0;
+	let maxProg = 0;
+	for (const entry of list) {
+		if (!entry) continue;
+		if (entry.maxProgress > maxProg) maxProg = entry.maxProgress;
+		if (entry.participantId === ownId) ownProg = entry.progress || 0;
+	}
+	return { progress: ownProg, maxProgress: maxProg };
+};
+
+PmCb.checkProvinceEligibility = function (provId, nowSec) {
+	const pid = Number(provId) || 0;
+	const prov = PmCb.state.provinces[pid];
+	if (!prov) return { ok: false, code: 'NEEXISTUJE', unlocked: false };
+	if (prov.isSpawnSpot) return { ok: false, code: 'ZAKLADNA', unlocked: false };
+
+	const ownId = PmCb.state.ownParticipantId;
+	if (ownId !== null && prov.ownerId === ownId) {
+		return { ok: false, code: 'DOBYTO', unlocked: false };
+	}
+	if (!PmCb.isAdjacentToOwn(pid)) {
+		return { ok: false, code: 'NESOUSEDI', unlocked: false };
+	}
+
+	const sig = PmCb.state.signals[pid] || null;
+	if (PmCb.settings.respectIgnore && sig === 'ignore') {
+		return { ok: false, code: 'STOP_ZNACKA', unlocked: false };
+	}
+	if (PmCb.settings.requireFocus && sig !== 'focus') {
+		return { ok: false, code: 'BEZ_TERCE', unlocked: false };
+	}
+
+	const prog = PmCb.getOwnProgress(prov);
+	if (PmCb.settings.stopMargin > 0 && prog.maxProgress > 0 && prog.progress >= (prog.maxProgress - PmCb.settings.stopMargin)) {
+		return { ok: false, code: `REZERVA_${prog.progress}_${prog.maxProgress}`, unlocked: true };
+	}
+
+	const now = nowSec || PmCb.getGameNowSec();
+	const effectiveNow = now - (PmCb.UNLOCK_GRACE_MS / 1000);
+	const unlocked = !prov.lockedUntil || prov.lockedUntil <= effectiveNow;
+
+	if (!unlocked) {
+		return { ok: false, code: 'ZAMCENO', unlocked: false, remainingSec: Math.max(0, prov.lockedUntil - now), prov, prog };
+	}
+
+	if (prov.gainAttritionChance > PmCb.settings.maxPenalty) {
+		return { ok: false, code: `POSTIH_${prov.gainAttritionChance}`, unlocked: true, prov, prog };
+	}
+
+	return { ok: true, code: 'OK', unlocked: true, prov, prog };
+};
+
+PmCb.getWatchedTargets = function () {
+	const now = PmCb.getGameNowSec();
+	const ownId = PmCb.state.ownParticipantId;
+	const items = [];
+
+	for (const prov of Object.values(PmCb.state.provinces)) {
+		if (!prov || prov.isSpawnSpot || (ownId !== null && prov.ownerId === ownId)) continue;
+		const sig = PmCb.state.signals[prov.id] || null;
+		const adj = PmCb.isAdjacentToOwn(prov.id);
+		if (sig !== 'focus' && !(adj && !PmCb.settings.requireFocus && !prov.lockedUntil && prov.gainAttritionChance <= PmCb.settings.maxPenalty)) {
+			continue;
+		}
+		const check = PmCb.checkProvinceEligibility(prov.id, now);
+		const prog = PmCb.getOwnProgress(prov);
+		const remSec = prov.lockedUntil ? Math.max(0, prov.lockedUntil - now) : 0;
+		items.push({
+			id: prov.id,
+			short: prov.short,
+			name: prov.name,
+			signal: sig,
+			adjacent: adj,
+			penalty: prov.gainAttritionChance,
+			remainingSec: remSec,
+			unlocked: remSec <= 0,
+			progress: prog.progress,
+			maxProgress: prog.maxProgress,
+			eligibleNow: check.ok,
+			reason: check.code
+		});
+	}
+
+	items.sort((a, b) => {
+		if (a.eligibleNow !== b.eligibleNow) return a.eligibleNow ? -1 : 1;
+		if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
+		if (!a.unlocked && !b.unlocked && a.remainingSec !== b.remainingSec) return a.remainingSec - b.remainingSec;
+		if (a.penalty !== b.penalty) return a.penalty - b.penalty;
+		const ratioA = a.maxProgress > 0 ? a.progress / a.maxProgress : 0;
+		const ratioB = b.maxProgress > 0 ? b.progress / b.maxProgress : 0;
+		if (ratioA !== ratioB) return ratioB - ratioA;
+		return a.id - b.id;
+	});
+	return items;
+};
+
+PmCb.triggerCloseAndNext = function (reason) {
+	PmCb.state.phase = 'CLOSING';
+	PmCb.state.activeTargetId = null;
+	PmCb.state.engagedProvinceId = null;
+	PmCb.state.nextCooldownUntil = Date.now() + PmCb.CLOSE_COOLDOWN_MS;
+	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okno a hledám další 20% terč`;
+	PmCb.playTone('next');
+	PmCb.setTitleCommand(`NEXT:${reason}`);
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+};
+
+PmCb.disarmWithStop = function (reason, humanMsg) {
+	PmCb.state.armed = false;
+	PmCb.state.userPaused = true;
+	PmCb.state.phase = 'STOPPED';
+	PmCb.state.activeTargetId = null;
+	PmCb.state.engagedProvinceId = null;
+	PmCb.state.stopReason = reason;
+	PmCb.state.statusText = humanMsg || `STOP: ${reason}`;
+	PmCb.playTone('stop');
+	PmCb.setTitleCommand(`STOP:${reason}`);
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+};
+
+PmCb.toggleArmed = function (forceState) {
+	const next = (typeof forceState === 'boolean') ? forceState : !PmCb.state.armed;
+	PmCb.state.calibWizard.active = false;
+	PmCb.state.testOverride = null;
+
+	if (!next) {
+		PmCb.state.armed = false;
+		PmCb.state.userPaused = true;
+		PmCb.state.phase = 'IDLE';
+		PmCb.state.activeTargetId = null;
+		PmCb.state.engagedProvinceId = null;
+		PmCb.state.statusText = 'Hlídač pozastaven (AHK F9 nebude klikat)';
+		PmCb.setTitleCommand('IDLE');
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+		return;
+	}
+
+	PmCb.state.armed = true;
+	PmCb.state.userPaused = false;
+	PmCb.state.stopReason = '';
+	PmCb.state.phase = 'SCANNING';
+	PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+};
+
+PmCb.evaluateAutopilot = function () {
+	if (PmCb.state.calibWizard.active) return;
+
+	if (PmCb.state.testOverride) {
+		if (Date.now() < PmCb.state.testOverride.expiresAt) {
+			PmCb.setTitleCommand(PmCb.state.testOverride.cmd);
+			return;
+		}
+		PmCb.state.testOverride = null;
+	}
+
+	if (!PmCb.state.armed) {
+		if (PmCb.state.phase !== 'STOPPED') {
+			PmCb.setTitleCommand('IDLE');
+		}
+		return;
+	}
+
+	if (PmCb.state.activeMap !== 'gg' || !PmCb.state.mapId) {
+		PmCb.state.statusText = 'Čekám na otevření mapy Cechovních bitev...';
+		PmCb.setTitleCommand('WAIT:MIMO_CB');
+		return;
+	}
+
+	if (PmCb.state.attrition === null) {
+		PmCb.state.statusText = 'Čekám na oslabení ze serveru (nebo klikni na odznak Oslabení)';
+		PmCb.setTitleCommand('WAIT:OSLABENI_NEZNAME');
+		return;
+	}
+
+	if (PmCb.state.attrition >= PmCb.settings.maxAttrition) {
+		PmCb.disarmWithStop(
+			`OSLABENI_${PmCb.state.attrition}`,
+			`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
+		);
+		return;
+	}
+
+	const calib = PmCb.getMapCalibration(PmCb.state.mapId);
+	if (!calib) {
+		const mName = PmCb.MAP_LABELS[PmCb.state.mapId] || PmCb.state.mapId;
+		PmCb.state.statusText = `Chybí kalibrace pro ${mName} — klikni na Kalibrovat (3 kliky)`;
+		PmCb.setTitleCommand('WAIT:CHYBI_KALIBRACE');
+		return;
+	}
+
+	const nowMs = Date.now();
+	const nowSec = PmCb.getGameNowSec();
+
+	if (PmCb.state.phase === 'CLOSING') {
+		if (nowMs < PmCb.state.nextCooldownUntil) return;
+		PmCb.state.phase = 'SCANNING';
+	}
+
+	if (PmCb.state.phase === 'FIGHT' && PmCb.state.activeTargetId !== null) {
+		const check = PmCb.checkProvinceEligibility(PmCb.state.activeTargetId, nowSec);
+		if (!check.ok) {
+			PmCb.triggerCloseAndNext(check.code);
+			return;
+		}
+		if (PmCb.state.lastBattleAt > 0 && (nowMs - PmCb.state.lastBattleAt) > PmCb.FIGHT_IDLE_RESET_MS) {
+			PmCb.state.phase = 'OPEN';
+		} else {
+			const p = check.prov;
+			const pr = check.prog;
+			const progTxt = pr.maxProgress > 0 ? ` (${pr.progress}/${pr.maxProgress})` : '';
+			PmCb.state.statusText = `⚔️ Bojuji: ${p.short}${progTxt} • postih ${p.gainAttritionChance}% • osl. ${PmCb.state.attrition}`;
+			PmCb.setTitleCommand(`FIGHT:${p.id}`);
+			return;
+		}
+	}
+
+	const targets = PmCb.getWatchedTargets();
+	const readyTarget = targets.find((t) => t.eligibleNow);
+
+	if (readyTarget) {
+		const pos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, readyTarget.id);
+		if (!pos.ok) {
+			PmCb.state.statusText = 'Chyba výpočtu souřadnic sektoru — překalibruj mapu';
+			PmCb.setTitleCommand('WAIT:CHYBA_POZICE');
+			return;
+		}
+		const isNewTarget = PmCb.state.activeTargetId !== readyTarget.id || PmCb.state.phase !== 'OPEN';
+		PmCb.state.activeTargetId = readyTarget.id;
+		PmCb.state.phase = 'OPEN';
+		PmCb.state.currentCameraStop = pos.stopCode;
+		PmCb.state.statusText = `🎯 Připraven sektor ${readyTarget.short} (${readyTarget.penalty}%, doraz ${pos.stopCode}) — stiskni F9`;
+		if (isNewTarget) PmCb.playTone('start');
+		PmCb.setTitleCommand(`OPEN:${readyTarget.id}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`);
+		return;
+	}
+
+	PmCb.state.phase = 'SCANNING';
+	PmCb.state.activeTargetId = null;
+
+	const nextLocked = targets.find((t) => !t.unlocked && t.adjacent && t.signal === 'focus');
+	if (nextLocked) {
+		const penNote = nextLocked.penalty <= PmCb.settings.maxPenalty
+			? `${nextLocked.penalty}% OK`
+			: `postih ${nextLocked.penalty}%`;
+		PmCb.state.statusText = `⏳ Čekám na ${nextLocked.short}: ${PmCb.formatCountdown(nextLocked.remainingSec)} (${penNote})`;
+		PmCb.setTitleCommand(`WAIT:${nextLocked.short}_${Math.ceil(nextLocked.remainingSec)}s`);
+		return;
+	}
+
+	const highPen = targets.find((t) => t.unlocked && t.adjacent && t.penalty > PmCb.settings.maxPenalty);
+	if (highPen) {
+		PmCb.state.statusText = `🛡️ Čekám: terč ${highPen.short} má postih ${highPen.penalty}% (limit ${PmCb.settings.maxPenalty}%)`;
+		PmCb.setTitleCommand(`WAIT:POSTIH_${highPen.penalty}`);
+		return;
+	}
+
+	PmCb.state.statusText = `🔍 Hlídám mapu — žádný sousední terč ≤ ${PmCb.settings.maxPenalty}%`;
+	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
+};
+
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
+PmCb.fineTuneTargetId = null;
+
+PmCb.buildSectorOptionsHtml = function (mapId, selectedId) {
+	const list = PmCb.getMapMeta(mapId) || [];
+	return list
+		.map((s) => `<option value="${s.id}"${s.id === Number(selectedId) ? ' selected' : ''}>${s.short} (${s.name.split(': ')[1] || s.name})</option>`)
+		.join('');
+};
+
+PmCb.startCalibWizard = function () {
+	const mapId = PmCb.state.mapId;
+	if (!mapId) return;
+	const defs = PmCb.getDefaultCalibSectors(mapId);
+	PmCb.state.armed = false;
+	PmCb.state.calibWizard = {
+		active: true,
+		step: 1,
+		mapId: mapId,
+		p1Id: defs.p1Id,
+		p2Id: defs.p2Id,
+		p3Id: defs.p3Id,
+		pt1: null,
+		pt2: null,
+		pt3: null
+	};
+	PmCb.setTitleCommand('CALIB:1:LT');
+	PmCb.renderPanel(true);
+};
+
+PmCb.cancelCalibWizard = function () {
+	PmCb.state.calibWizard.active = false;
+	if (!PmCb.state.userPaused && PmCb.state.phase !== 'STOPPED') {
+		PmCb.state.armed = true;
+	}
+	PmCb.evaluateAutopilot();
+	PmCb.renderPanel(true);
+};
+
+PmCb.triggerSectorTestMove = function (provId) {
+	const mapId = PmCb.state.mapId;
+	if (!mapId) return;
+	const pos = PmCb.resolveSectorScreenTarget(mapId, provId);
+	if (!pos.ok) {
+		PmCb.state.statusText = 'Nelze otestovat — nejprve nakalibruj aktuální mapu!';
+		PmCb.renderPanel();
+		return;
+	}
+	const meta = PmCb.getSectorMeta(mapId, provId);
+	const label = meta ? meta.short : ('ID ' + provId);
+	PmCb.state.testOverride = {
+		cmd: `TEST:${provId}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`,
+		expiresAt: Date.now() + 3600
+	};
+	PmCb.state.statusText = `🔍 Test přesunu na ${label} (${pos.stopCode} → ${pos.screenX}, ${pos.screenY})`;
+	PmCb.evaluateAutopilot();
+	PmCb.renderPanel();
+};
+
+PmCb.startFineTuneSector = function (provId) {
+	const mapId = PmCb.state.mapId;
+	if (!mapId || !PmCb.getMapCalibration(mapId)) {
+		PmCb.state.statusText = 'Nejprve nakalibruj mapu (3 kliky), pak lze doladit sektor.';
+		PmCb.renderPanel();
+		return;
+	}
+	PmCb.triggerSectorTestMove(provId);
+	PmCb.fineTuneTargetId = Number(provId) || 0;
+	const meta = PmCb.getSectorMeta(mapId, PmCb.fineTuneTargetId);
+	PmCb.state.statusText = `📌 Po přesunu kamery klikni na mapě přesně na štítek ${meta ? meta.short : provId}`;
+	PmCb.renderPanel();
+};
+
+PmCb.onGlobalPointerDown = function (e) {
+	PmCb.state.lastMouseScreen = { x: Math.round(e.screenX), y: Math.round(e.screenY) };
+	const panel = document.getElementById('pm-cb-panel');
+	if (panel && panel.contains(e.target)) return;
+	if (e.button !== 0) return;
+
+	if (PmCb.fineTuneTargetId !== null && PmCb.state.mapId) {
+		const pid = PmCb.fineTuneTargetId;
+		PmCb.fineTuneTargetId = null;
+		const oldOff = PmCb.getSectorOffset(PmCb.state.mapId, pid);
+		PmCb.setSectorOffset(PmCb.state.mapId, pid, 0, 0);
+		const basePos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, pid);
+		if (basePos.ok) {
+			const dx = Math.round(e.screenX) - basePos.screenX;
+			const dy = Math.round(e.screenY) - basePos.screenY;
+			if (Math.abs(dx) < 260 && Math.abs(dy) < 260) {
+				PmCb.setSectorOffset(PmCb.state.mapId, pid, dx, dy);
+				PmCb.playTone('calib');
+				PmCb.state.statusText = `✅ Korekce uložena (${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy} px)`;
+			} else {
+				PmCb.setSectorOffset(PmCb.state.mapId, pid, oldOff.dx, oldOff.dy);
+				PmCb.state.statusText = '⚠️ Kliknutí bylo příliš daleko — korekce zrušena';
+			}
+		}
+		PmCb.renderPanel(true);
+		return;
+	}
+
+	const wiz = PmCb.state.calibWizard;
+	if (!wiz.active) return;
+
+	const pt = { x: Math.round(e.screenX), y: Math.round(e.screenY) };
+	PmCb.playTone('calib');
+
+	if (wiz.step === 1) {
+		wiz.pt1 = pt;
+		wiz.step = 2;
+		PmCb.setTitleCommand('CALIB:2:ESC');
+		PmCb.renderPanel(true);
+	} else if (wiz.step === 2) {
+		wiz.pt2 = pt;
+		wiz.step = 3;
+		PmCb.setTitleCommand('CALIB:3:RB');
+		PmCb.renderPanel(true);
+	} else if (wiz.step === 3) {
+		wiz.pt3 = pt;
+		const res = PmCb.computeCalibrationFrom3Points(
+			wiz.mapId, wiz.p1Id, wiz.pt1, wiz.p2Id, wiz.pt2, wiz.p3Id, wiz.pt3
+		);
+		if (!res.ok) {
+			PmCb.state.statusText = '❌ ' + res.error;
+			wiz.step = 1;
+			PmCb.setTitleCommand('CALIB:1:LT');
+			PmCb.renderPanel(true);
+			return;
+		}
+		wiz.active = false;
+		PmCb.playTone('start');
+		PmCb.setTitleCommand('CALIB:DONE');
+		PmCb.state.statusText = `✅ Kalibrace uložena pro ${PmCb.MAP_LABELS[wiz.mapId] || wiz.mapId}`;
+		setTimeout(() => {
+			if (!PmCb.state.userPaused) PmCb.state.armed = true;
+			PmCb.evaluateAutopilot();
+			PmCb.renderPanel(true);
+		}, 700);
+		PmCb.renderPanel(true);
+	}
+};
+
+PmCb.ensurePanelDom = function () {
+	let panel = document.getElementById('pm-cb-panel');
+	if (panel) return panel;
+
+	PmCb.injectStyles();
+	panel = document.createElement('div');
+	panel.id = 'pm-cb-panel';
+	if (PmCb.settings.panelMinimized) panel.classList.add('pmcb-minimized');
+
+	const maxLeft = Math.max(10, (window.innerWidth || 1920) - 320);
+	const maxTop = Math.max(10, (window.innerHeight || 945) - 120);
+	panel.style.left = Math.max(6, Math.min(maxLeft, PmCb.settings.panelPos.left)) + 'px';
+	panel.style.top = Math.max(6, Math.min(maxTop, PmCb.settings.panelPos.top)) + 'px';
+
+	panel.innerHTML = `
+		<div class="pmcb-head" id="pmcb-drag-handle">
+			<div class="pmcb-head-left">
+				<span class="pmcb-dot" id="pmcb-dot"></span>
+				<span id="pmcb-head-title">🛡️ PM CB Štít</span>
+			</div>
+			<div>
+				<button class="pmcb-icon-btn" id="pmcb-btn-sound" title="Zvuky zap/vyp">🔊</button>
+				<button class="pmcb-icon-btn" id="pmcb-btn-min" title="Minimalizovat">—</button>
+			</div>
+		</div>
+		<div class="pmcb-body" id="pmcb-body"></div>
+	`;
+	document.body.appendChild(panel);
+
+	const handle = document.getElementById('pmcb-drag-handle');
+	let drag = null;
+	handle.addEventListener('mousedown', (ev) => {
+		if (ev.target.closest('button')) return;
+		const rect = panel.getBoundingClientRect();
+		drag = { startX: ev.clientX, startY: ev.clientY, origL: rect.left, origT: rect.top };
+		ev.preventDefault();
+	});
+	window.addEventListener('mousemove', (ev) => {
+		if (!drag) return;
+		const nl = Math.max(4, Math.min((window.innerWidth || 1920) - 80, drag.origL + (ev.clientX - drag.startX)));
+		const nt = Math.max(4, Math.min((window.innerHeight || 945) - 44, drag.origT + (ev.clientY - drag.startY)));
+		panel.style.left = Math.round(nl) + 'px';
+		panel.style.top = Math.round(nt) + 'px';
+	});
+	window.addEventListener('mouseup', () => {
+		if (!drag) return;
+		PmCb.settings.panelPos = {
+			left: parseInt(panel.style.left, 10) || 16,
+			top: parseInt(panel.style.top, 10) || 68
+		};
+		PmCb.saveSettings();
+		drag = null;
+	});
+
+	document.getElementById('pmcb-btn-sound').onclick = () => {
+		PmCb.settings.soundEnabled = !PmCb.settings.soundEnabled;
+		PmCb.saveSettings();
+		PmCb.renderPanel(true);
+	};
+	document.getElementById('pmcb-btn-min').onclick = () => {
+		PmCb.settings.panelMinimized = !PmCb.settings.panelMinimized;
+		panel.classList.toggle('pmcb-minimized', PmCb.settings.panelMinimized);
+		PmCb.saveSettings();
+		PmCb.renderPanel(true);
+	};
+
+	return panel;
+};
+
+PmCb.updatePanelVisibility = function () {
+	const panel = PmCb.ensurePanelDom();
+	panel.style.display = (PmCb.state.activeMap === 'gg') ? 'block' : 'none';
+};
+
+PmCb.lastStructSig = '';
+
+PmCb.renderPanel = function (forceRebuild) {
+	if (PmCb.state.activeMap !== 'gg') return;
+	const panel = PmCb.ensurePanelDom();
+	panel.style.display = 'block';
+
+	const dot = document.getElementById('pmcb-dot');
+	const sndBtn = document.getElementById('pmcb-btn-sound');
+	const minBtn = document.getElementById('pmcb-btn-min');
+	if (sndBtn) sndBtn.textContent = PmCb.settings.soundEnabled ? '🔊' : '🔇';
+	if (minBtn) minBtn.textContent = PmCb.settings.panelMinimized ? '▢' : '—';
+
+	let dotCls = 'pmcb-dot';
+	if (PmCb.state.phase === 'STOPPED') dotCls += ' err';
+	else if (PmCb.state.armed && (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN')) dotCls += ' ok';
+	else if (PmCb.state.armed) dotCls += ' warn';
+	if (dot) dot.className = dotCls;
+
+	const headTitle = document.getElementById('pmcb-head-title');
+	const attTxt = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
+	if (headTitle) {
+		headTitle.textContent = PmCb.settings.panelMinimized
+			? `🛡️ CB • Osl. ${attTxt}/${PmCb.settings.maxAttrition}`
+			: '🛡️ PM CB Štít';
+	}
+	if (PmCb.settings.panelMinimized) return;
+
+	const body = document.getElementById('pmcb-body');
+	const wiz = PmCb.state.calibWizard;
+	const mapId = PmCb.state.mapId;
+	const mapName = PmCb.MAP_LABELS[mapId] || (mapId || 'Načítám mapu...');
+	const hasCalib = Boolean(PmCb.getMapCalibration(mapId));
+	const targets = PmCb.getWatchedTargets().slice(0, 6);
+
+	const structSig = JSON.stringify({
+		w: wiz.active ? wiz.step : 0,
+		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id,
+		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
+		ft: PmCb.fineTuneTargetId,
+		tIds: targets.map((t) => `${t.id}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
+	});
+
+	if (!forceRebuild && structSig === PmCb.lastStructSig) {
+		const stEl = document.getElementById('pmcb-live-status');
+		if (stEl) stEl.textContent = PmCb.state.statusText;
+		const attEl = document.getElementById('pmcb-att-badge');
+		if (attEl) {
+			attEl.textContent = `Oslabení: ${attTxt} / ${PmCb.settings.maxAttrition}`;
+			attEl.className = 'pmcb-badge ' + (PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition ? 'err' : 'ok');
+		}
+		const fEl = document.getElementById('pmcb-fights-cnt');
+		if (fEl) fEl.textContent = `Bojů: ${PmCb.state.sessionFights}`;
+		for (const t of targets) {
+			const cdEl = document.getElementById(`pmcb-cd-${t.id}`);
+			if (cdEl) cdEl.textContent = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
+		}
+		return;
+	}
+	PmCb.lastStructSig = structSig;
+
+	if (wiz.active) {
+		const stepInfo = wiz.step === 1
+			? { title: 'Krok 1/3 — Horní-levý doraz (LT)', selId: 'pmcb-cal-s1', cur: wiz.p1Id, hint: 'AHK (nebo F8) srovná mapu do horního-levého rohu. Klikni na mapě na štítek vybraného sektoru:' }
+			: wiz.step === 2
+			? { title: 'Krok 2/3 — Druhý bod v téže poloze (LT)', selId: 'pmcb-cal-s2', cur: wiz.p2Id, hint: 'Nehýbej s mapou! Klikni na štítek druhého (vzdálenějšího) sektoru:' }
+			: { title: 'Krok 3/3 — Dolní-pravý doraz (RB)', selId: 'pmcb-cal-s3', cur: wiz.p3Id, hint: 'AHK automaticky přetáhne mapu do dolního-pravého rohu. Klikni na štítek třetího sektoru:' };
+
+		body.innerHTML = `
+			<div class="pmcb-card">
+				<div class="pmcb-status">${stepInfo.title}</div>
+				<div class="pmcb-sub">${stepInfo.hint}</div>
+				<select class="pmcb-select" id="${stepInfo.selId}">${PmCb.buildSectorOptionsHtml(mapId, stepInfo.cur)}</select>
+			</div>
+			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-cal-cancel">✖ Zrušit kalibraci</button>
+			<div class="pmcb-foot">${PmCb.COPYRIGHT}</div>
+		`;
+		const sel = document.getElementById(stepInfo.selId);
+		if (sel) {
+			sel.onchange = () => {
+				const v = Number(sel.value) || 0;
+				if (wiz.step === 1) wiz.p1Id = v;
+				else if (wiz.step === 2) wiz.p2Id = v;
+				else wiz.p3Id = v;
+			};
+		}
+		document.getElementById('pmcb-cal-cancel').onclick = () => PmCb.cancelCalibWizard();
+		return;
+	}
+
+	const attCls = (PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) ? 'err' : 'ok';
+	const calCls = hasCalib ? 'ok' : 'err';
+
+	const targetsHtml = targets.length === 0
+		? '<div class="pmcb-sub">Žádný aktivní terč na mapě.</div>'
+		: targets.map((t) => {
+			const pCls = t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err');
+			const timeOrProg = t.unlocked
+				? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO')
+				: PmCb.formatCountdown(t.remainingSec);
+			const isAct = PmCb.state.activeTargetId === t.id;
+			return `
+				<div class="pmcb-trow${isAct ? ' active' : ''}">
+					<span><b>🎯 ${t.short}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
+					<span>
+						<span class="pmcb-badge ${pCls}">${t.penalty}%</span>
+						<b id="pmcb-cd-${t.id}" style="margin:0 4px;">${timeOrProg}</b>
+						<button class="pmcb-icon-btn pmcb-test-btn" data-id="${t.id}" title="Otestovat přesun myši na ${t.short}">🔍</button>
+						<button class="pmcb-icon-btn pmcb-tune-btn" data-id="${t.id}" title="Doladit kliknutím přesnou pozici ${t.short}">📌</button>
+					</span>
+				</div>
+			`;
+		}).join('');
+
+	body.innerHTML = `
+		<div class="pmcb-row">
+			<span class="pmcb-badge ${attCls}" id="pmcb-att-badge" style="cursor:pointer" title="Klikni pro ruční úpravu oslabení">Oslabení: ${attTxt} / ${PmCb.settings.maxAttrition}</span>
+			<span class="pmcb-sub" id="pmcb-fights-cnt">Bojů: ${PmCb.state.sessionFights}</span>
+		</div>
+		<div class="pmcb-row">
+			<span class="pmcb-sub"><b>${mapName}</b></span>
+			<span class="pmcb-badge ${calCls}">${hasCalib ? 'Kalibrace OK' : 'Chybí kalibrace'}</span>
+		</div>
+		<div class="pmcb-card">
+			<div class="pmcb-status" id="pmcb-live-status">${PmCb.state.statusText}</div>
+		</div>
+		<div class="pmcb-card">
+			<div class="pmcb-row">
+				<span>Max. postih sektoru (%):</span>
+				<input type="number" class="pmcb-input" id="pmcb-in-pen" min="0" max="100" step="5" value="${PmCb.settings.maxPenalty}">
+			</div>
+			<div class="pmcb-row">
+				<span>Stop při oslabení:</span>
+				<input type="number" class="pmcb-input" id="pmcb-in-att" min="1" max="400" step="5" value="${PmCb.settings.maxAttrition}">
+			</div>
+			<div class="pmcb-row">
+				<span>Rezerva před zavřením:</span>
+				<input type="number" class="pmcb-input" id="pmcb-in-margin" min="0" max="50" step="1" value="${PmCb.settings.stopMargin}">
+			</div>
+		</div>
+		<div class="pmcb-targets">${targetsHtml}</div>
+		<div class="pmcb-row">
+			<button class="pmcb-btn ${PmCb.state.armed ? 'pmcb-btn-arm armed' : 'pmcb-btn-arm'}" id="pmcb-btn-toggle" style="flex:1">
+				${PmCb.state.armed ? '⏸ Pozastavit hlídače' : '▶ Zapnout hlídače (pro F9)'}
+			</button>
+			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-btn-calib" title="3kliková kalibrace aktuální mapy">🎯 Kalibrovat</button>
+		</div>
+		<div class="pmcb-foot">${PmCb.COPYRIGHT}</div>
+	`;
+
+	document.getElementById('pmcb-att-badge').onclick = () => {
+		const val = window.prompt('Zadej své aktuální oslabení v CB:', PmCb.state.attrition !== null ? String(PmCb.state.attrition) : '0');
+		if (val !== null && val.trim() !== '' && Number.isFinite(Number(val))) {
+			PmCb.state.attrition = Math.max(0, Math.round(Number(val)));
+			PmCb.evaluateAutopilot();
+			PmCb.renderPanel(true);
+		}
+	};
+
+	document.getElementById('pmcb-in-pen').onchange = (e) => {
+		PmCb.settings.maxPenalty = Math.max(0, Math.min(100, Number(e.target.value) || 20));
+		PmCb.saveSettings();
+		PmCb.evaluateAutopilot();
+		PmCb.renderPanel(true);
+	};
+	document.getElementById('pmcb-in-att').onchange = (e) => {
+		PmCb.settings.maxAttrition = Math.max(1, Math.min(500, Number(e.target.value) || 110));
+		PmCb.saveSettings();
+		PmCb.evaluateAutopilot();
+		PmCb.renderPanel(true);
+	};
+	document.getElementById('pmcb-in-margin').onchange = (e) => {
+		PmCb.settings.stopMargin = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+		PmCb.saveSettings();
+		PmCb.evaluateAutopilot();
+		PmCb.renderPanel(true);
+	};
+
+	document.getElementById('pmcb-btn-toggle').onclick = () => PmCb.toggleArmed();
+	document.getElementById('pmcb-btn-calib').onclick = () => PmCb.startCalibWizard();
+
+	body.querySelectorAll('.pmcb-test-btn').forEach((b) => {
+		b.onclick = () => PmCb.triggerSectorTestMove(Number(b.dataset.id) || 0);
+	});
+	body.querySelectorAll('.pmcb-tune-btn').forEach((b) => {
+		b.onclick = () => PmCb.startFineTuneSector(Number(b.dataset.id) || 0);
+	});
+};
+
+PmCb.boot = function () {
+	if (PmCb._booted) return;
+	PmCb._booted = true;
+
+	window.addEventListener('pointerdown', PmCb.onGlobalPointerDown, { capture: true, passive: true });
+
+	const hookTimer = setInterval(() => {
+		if (PmCb.attachProxyHooks()) {
+			clearInterval(hookTimer);
+		}
+	}, 150);
+	PmCb.attachProxyHooks();
+
+	setInterval(() => {
+		if (!PmCb._hooksAttached) PmCb.attachProxyHooks();
+		PmCb.syncFromForgeHammerGlobals();
+		if (PmCb.state.activeMap === 'gg') {
+			PmCb.evaluateAutopilot();
+			PmCb.renderPanel(false);
+		}
+	}, 250);
+};
+
+if (document.readyState === 'loading') {
+	document.addEventListener('DOMContentLoaded', () => PmCb.boot());
+} else {
+	PmCb.boot();
+}
+})();

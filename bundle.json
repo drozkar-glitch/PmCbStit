@@ -1,0 +1,8 @@
+{
+  "project": "PmCbStit",
+  "output": "pm-cb-stit.js",
+  "sourceDir": "src",
+  "wrapIife": true,
+  "guardFlag": "__PM_CB_STIT_LOADED__",
+  "banner": "/*\n * PM CB Štít — Autopilot pro Cechovní bitvy (Forge Hammer)\n * © 2026 Created by Pavel Mareš\n */"
+}
