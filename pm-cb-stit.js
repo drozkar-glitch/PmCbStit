@@ -1218,29 +1218,27 @@ PmCb.evaluateAutopilot = function () {
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.fineTuneTargetId = null;
+PmCb.lastPointerInPanel = false;
+PmCb._ctrlClickStart = null;
 
 PmCb.buildSectorOptionsHtml = function (mapId, selectedId) {
 	const list = PmCb.getMapMeta(mapId) || [];
-	return list
-		.map((s) => `<option value="${s.id}"${s.id === Number(selectedId) ? ' selected' : ''}>${s.short} (${s.name.split(': ')[1] || s.name})</option>`)
-		.join('');
+	return list.map((s) => `<option value="${s.id}"${s.id === Number(selectedId) ? ' selected' : ''}>${s.short} (${s.name.split(': ')[1] || s.name})</option>`).join('');
 };
 
 PmCb.startCalibWizard = function () {
 	const mapId = PmCb.state.mapId;
 	if (!mapId) return;
-	const defs = PmCb.getDefaultCalibSectors(mapId);
+	const defs = (mapId === 'waterfall_archipelago')
+		? { p1Id: 34, p2Id: 20, p3Id: 26 }
+		: PmCb.getDefaultCalibSectors(mapId);
+	PmCb.fineTuneTargetId = null;
+	PmCb._ctrlClickStart = null;
 	PmCb.state.armed = false;
 	PmCb.state.calibWizard = {
-		active: true,
-		step: 1,
-		mapId: mapId,
-		p1Id: defs.p1Id,
-		p2Id: defs.p2Id,
-		p3Id: defs.p3Id,
-		pt1: null,
-		pt2: null,
-		pt3: null
+		active: true, step: 1, mapId: mapId,
+		p1Id: defs.p1Id, p2Id: defs.p2Id, p3Id: defs.p3Id,
+		pt1: null, pt2: null, pt3: null
 	};
 	PmCb.setTitleCommand('CALIB:1:LT');
 	PmCb.renderPanel(true);
@@ -1248,9 +1246,8 @@ PmCb.startCalibWizard = function () {
 
 PmCb.cancelCalibWizard = function () {
 	PmCb.state.calibWizard.active = false;
-	if (!PmCb.state.userPaused && PmCb.state.phase !== 'STOPPED') {
-		PmCb.state.armed = true;
-	}
+	PmCb._ctrlClickStart = null;
+	if (!PmCb.state.userPaused && PmCb.state.phase !== 'STOPPED') PmCb.state.armed = true;
 	PmCb.evaluateAutopilot();
 	PmCb.renderPanel(true);
 };
@@ -1266,10 +1263,7 @@ PmCb.triggerSectorTestMove = function (provId) {
 	}
 	const meta = PmCb.getSectorMeta(mapId, provId);
 	const label = meta ? meta.short : ('ID ' + provId);
-	PmCb.state.testOverride = {
-		cmd: `TEST:${provId}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`,
-		expiresAt: Date.now() + 3600
-	};
+	PmCb.state.testOverride = { cmd: `TEST:${provId}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`, expiresAt: Date.now() + 3600 };
 	PmCb.state.statusText = `🔍 Test přesunu na ${label} (${pos.stopCode} → ${pos.screenX}, ${pos.screenY})`;
 	PmCb.evaluateAutopilot();
 	PmCb.renderPanel();
@@ -1278,22 +1272,19 @@ PmCb.triggerSectorTestMove = function (provId) {
 PmCb.startFineTuneSector = function (provId) {
 	const mapId = PmCb.state.mapId;
 	if (!mapId || !PmCb.getMapCalibration(mapId)) {
-		PmCb.state.statusText = 'Nejprve nakalibruj mapu (3 kliky), pak lze doladit sektor.';
+		PmCb.state.statusText = 'Nejprve nakalibruj mapu (3 body), pak lze doladit sektor.';
 		PmCb.renderPanel();
 		return;
 	}
 	PmCb.triggerSectorTestMove(provId);
 	PmCb.fineTuneTargetId = Number(provId) || 0;
 	const meta = PmCb.getSectorMeta(mapId, PmCb.fineTuneTargetId);
-	PmCb.state.statusText = `📌 Po přesunu kamery klikni na mapě přesně na štítek ${meta ? meta.short : provId}`;
+	PmCb.state.statusText = `📌 Po přesunu najeď na štítek ${meta ? meta.short : provId} a stiskni MEZERNÍK (nebo Ctrl+klik)`;
 	PmCb.renderPanel();
 };
 
-PmCb.onGlobalPointerDown = function (e) {
-	PmCb.state.lastMouseScreen = { x: Math.round(e.screenX), y: Math.round(e.screenY) };
-	const panel = document.getElementById('pm-cb-panel');
-	if (panel && panel.contains(e.target)) return;
-	if (e.button !== 0) return;
+PmCb.recordCalibrationOrTunePoint = function (pt) {
+	if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
 
 	if (PmCb.fineTuneTargetId !== null && PmCb.state.mapId) {
 		const pid = PmCb.fineTuneTargetId;
@@ -1302,15 +1293,15 @@ PmCb.onGlobalPointerDown = function (e) {
 		PmCb.setSectorOffset(PmCb.state.mapId, pid, 0, 0);
 		const basePos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, pid);
 		if (basePos.ok) {
-			const dx = Math.round(e.screenX) - basePos.screenX;
-			const dy = Math.round(e.screenY) - basePos.screenY;
+			const dx = Math.round(pt.x) - basePos.screenX;
+			const dy = Math.round(pt.y) - basePos.screenY;
 			if (Math.abs(dx) < 260 && Math.abs(dy) < 260) {
 				PmCb.setSectorOffset(PmCb.state.mapId, pid, dx, dy);
 				PmCb.playTone('calib');
 				PmCb.state.statusText = `✅ Korekce uložena (${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy} px)`;
 			} else {
 				PmCb.setSectorOffset(PmCb.state.mapId, pid, oldOff.dx, oldOff.dy);
-				PmCb.state.statusText = '⚠️ Kliknutí bylo příliš daleko — korekce zrušena';
+				PmCb.state.statusText = '⚠️ Bod byl příliš daleko — korekce zrušena';
 			}
 		}
 		PmCb.renderPanel(true);
@@ -1320,24 +1311,22 @@ PmCb.onGlobalPointerDown = function (e) {
 	const wiz = PmCb.state.calibWizard;
 	if (!wiz.active) return;
 
-	const pt = { x: Math.round(e.screenX), y: Math.round(e.screenY) };
+	const cleanPt = { x: Math.round(pt.x), y: Math.round(pt.y) };
 	PmCb.playTone('calib');
 
 	if (wiz.step === 1) {
-		wiz.pt1 = pt;
+		wiz.pt1 = cleanPt;
 		wiz.step = 2;
 		PmCb.setTitleCommand('CALIB:2:ESC');
 		PmCb.renderPanel(true);
 	} else if (wiz.step === 2) {
-		wiz.pt2 = pt;
+		wiz.pt2 = cleanPt;
 		wiz.step = 3;
 		PmCb.setTitleCommand('CALIB:3:RB');
 		PmCb.renderPanel(true);
 	} else if (wiz.step === 3) {
-		wiz.pt3 = pt;
-		const res = PmCb.computeCalibrationFrom3Points(
-			wiz.mapId, wiz.p1Id, wiz.pt1, wiz.p2Id, wiz.pt2, wiz.p3Id, wiz.pt3
-		);
+		wiz.pt3 = cleanPt;
+		const res = PmCb.computeCalibrationFrom3Points(wiz.mapId, wiz.p1Id, wiz.pt1, wiz.p2Id, wiz.pt2, wiz.p3Id, wiz.pt3);
 		if (!res.ok) {
 			PmCb.state.statusText = '❌ ' + res.error;
 			wiz.step = 1;
@@ -1356,6 +1345,60 @@ PmCb.onGlobalPointerDown = function (e) {
 		}, 700);
 		PmCb.renderPanel(true);
 	}
+};
+
+PmCb.onGlobalPointerMove = function (e) {
+	if (Number.isFinite(e.screenX) && Number.isFinite(e.screenY) && (e.screenX !== 0 || e.screenY !== 0 || e.clientX === 0)) {
+		PmCb.state.lastMouseScreen = { x: Math.round(e.screenX), y: Math.round(e.screenY) };
+	}
+	const panel = document.getElementById('pm-cb-panel');
+	let inPanel = false;
+	if (panel && panel.offsetParent !== null && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+		const r = panel.getBoundingClientRect();
+		inPanel = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+	}
+	PmCb.lastPointerInPanel = inPanel;
+};
+
+PmCb.onGlobalPointerDown = function (e) {
+	PmCb.onGlobalPointerMove(e);
+	const panel = document.getElementById('pm-cb-panel');
+	if (panel && panel.contains(e.target)) {
+		PmCb._ctrlClickStart = null;
+		return;
+	}
+	if (e.button === 0 && e.ctrlKey && (PmCb.state.calibWizard.active || PmCb.fineTuneTargetId !== null)) {
+		PmCb._ctrlClickStart = { cx: e.clientX, cy: e.clientY, sx: Math.round(e.screenX), sy: Math.round(e.screenY) };
+	} else {
+		PmCb._ctrlClickStart = null;
+	}
+};
+
+PmCb.onGlobalPointerUp = function (e) {
+	PmCb.onGlobalPointerMove(e);
+	const start = PmCb._ctrlClickStart;
+	PmCb._ctrlClickStart = null;
+	if (!start || e.button !== 0) return;
+	if (Math.hypot(e.clientX - start.cx, e.clientY - start.cy) < 6) {
+		PmCb.recordCalibrationOrTunePoint({ x: Math.round(e.screenX), y: Math.round(e.screenY) });
+	}
+};
+
+PmCb.onGlobalKeyDown = function (e) {
+	if (PmCb.state.activeMap !== 'gg') return;
+	if (!PmCb.state.calibWizard.active && PmCb.fineTuneTargetId === null) return;
+	if ((e.code !== 'Space' && e.key !== ' ') || e.repeat) return;
+	const tag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
+	if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+	e.preventDefault();
+	e.stopPropagation();
+	if (PmCb.lastPointerInPanel) {
+		PmCb.state.statusText = '⚠️ Najeď kurzorem mimo panel na štítek sektoru a stiskni Mezerník';
+		PmCb.renderPanel(false);
+		return;
+	}
+	PmCb.recordCalibrationOrTunePoint(PmCb.state.lastMouseScreen);
 };
 
 PmCb.ensurePanelDom = function () {
@@ -1404,10 +1447,7 @@ PmCb.ensurePanelDom = function () {
 	});
 	window.addEventListener('mouseup', () => {
 		if (!drag) return;
-		PmCb.settings.panelPos = {
-			left: parseInt(panel.style.left, 10) || 16,
-			top: parseInt(panel.style.top, 10) || 68
-		};
+		PmCb.settings.panelPos = { left: parseInt(panel.style.left, 10) || 16, top: parseInt(panel.style.top, 10) || 68 };
 		PmCb.saveSettings();
 		drag = null;
 	});
@@ -1423,7 +1463,6 @@ PmCb.ensurePanelDom = function () {
 		PmCb.saveSettings();
 		PmCb.renderPanel(true);
 	};
-
 	return panel;
 };
 
@@ -1454,9 +1493,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	const headTitle = document.getElementById('pmcb-head-title');
 	const attTxt = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
 	if (headTitle) {
-		headTitle.textContent = PmCb.settings.panelMinimized
-			? `🛡️ CB • Osl. ${attTxt}/${PmCb.settings.maxAttrition}`
-			: '🛡️ PM CB Štít';
+		headTitle.textContent = PmCb.settings.panelMinimized ? `🛡️ CB • Osl. ${attTxt}/${PmCb.settings.maxAttrition}` : '🛡️ PM CB Štít';
 	}
 	if (PmCb.settings.panelMinimized) return;
 
@@ -1468,10 +1505,8 @@ PmCb.renderPanel = function (forceRebuild) {
 	const targets = PmCb.getWatchedTargets().slice(0, 6);
 
 	const structSig = JSON.stringify({
-		w: wiz.active ? wiz.step : 0,
-		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id,
-		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
-		ft: PmCb.fineTuneTargetId,
+		w: wiz.active ? wiz.step : 0, p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id,
+		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase, ft: PmCb.fineTuneTargetId,
 		tIds: targets.map((t) => `${t.id}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
@@ -1495,10 +1530,10 @@ PmCb.renderPanel = function (forceRebuild) {
 
 	if (wiz.active) {
 		const stepInfo = wiz.step === 1
-			? { title: 'Krok 1/3 — Horní-levý doraz (LT)', selId: 'pmcb-cal-s1', cur: wiz.p1Id, hint: 'AHK (nebo F8) srovná mapu do horního-levého rohu. Klikni na mapě na štítek vybraného sektoru:' }
+			? { title: 'Krok 1/3 — Horní-levý doraz (LT)', selId: 'pmcb-cal-s1', cur: wiz.p1Id, hint: 'Nech AHK (F8) nebo myší dotáhni mapu na horní-levý doraz. Najeď na štítek sektoru a stiskni MEZERNÍK (nebo Ctrl + klik):' }
 			: wiz.step === 2
-			? { title: 'Krok 2/3 — Druhý bod v téže poloze (LT)', selId: 'pmcb-cal-s2', cur: wiz.p2Id, hint: 'Nehýbej s mapou! Klikni na štítek druhého (vzdálenějšího) sektoru:' }
-			: { title: 'Krok 3/3 — Dolní-pravý doraz (RB)', selId: 'pmcb-cal-s3', cur: wiz.p3Id, hint: 'AHK automaticky přetáhne mapu do dolního-pravého rohu. Klikni na štítek třetího sektoru:' };
+			? { title: 'Krok 2/3 — Druhý bod v téže poloze (LT)', selId: 'pmcb-cal-s2', cur: wiz.p2Id, hint: 'Nech mapu v horním-levém dorazu! Najeď na štítek druhého sektoru a stiskni MEZERNÍK (nebo Ctrl + klik):' }
+			: { title: 'Krok 3/3 — Dolní-pravý doraz (RB)', selId: 'pmcb-cal-s3', cur: wiz.p3Id, hint: 'AHK přetáhne mapu na dolní-pravý doraz (nebo ji dotáhni myší). Najeď na třetí sektor a stiskni MEZERNÍK (nebo Ctrl + klik):' };
 
 		body.innerHTML = `
 			<div class="pmcb-card">
@@ -1516,6 +1551,7 @@ PmCb.renderPanel = function (forceRebuild) {
 				if (wiz.step === 1) wiz.p1Id = v;
 				else if (wiz.step === 2) wiz.p2Id = v;
 				else wiz.p3Id = v;
+				sel.blur();
 			};
 		}
 		document.getElementById('pmcb-cal-cancel').onclick = () => PmCb.cancelCalibWizard();
@@ -1524,26 +1560,21 @@ PmCb.renderPanel = function (forceRebuild) {
 
 	const attCls = (PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) ? 'err' : 'ok';
 	const calCls = hasCalib ? 'ok' : 'err';
-
 	const targetsHtml = targets.length === 0
 		? '<div class="pmcb-sub">Žádný aktivní terč na mapě.</div>'
 		: targets.map((t) => {
 			const pCls = t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err');
-			const timeOrProg = t.unlocked
-				? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO')
-				: PmCb.formatCountdown(t.remainingSec);
-			const isAct = PmCb.state.activeTargetId === t.id;
+			const timeOrProg = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
 			return `
-				<div class="pmcb-trow${isAct ? ' active' : ''}">
+				<div class="pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}">
 					<span><b>🎯 ${t.short}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
 					<span>
 						<span class="pmcb-badge ${pCls}">${t.penalty}%</span>
 						<b id="pmcb-cd-${t.id}" style="margin:0 4px;">${timeOrProg}</b>
 						<button class="pmcb-icon-btn pmcb-test-btn" data-id="${t.id}" title="Otestovat přesun myši na ${t.short}">🔍</button>
-						<button class="pmcb-icon-btn pmcb-tune-btn" data-id="${t.id}" title="Doladit kliknutím přesnou pozici ${t.short}">📌</button>
+						<button class="pmcb-icon-btn pmcb-tune-btn" data-id="${t.id}" title="Doladit pozici ${t.short} (Mezerník / Ctrl+klik)">📌</button>
 					</span>
-				</div>
-			`;
+				</div>`;
 		}).join('');
 
 	body.innerHTML = `
@@ -1555,29 +1586,16 @@ PmCb.renderPanel = function (forceRebuild) {
 			<span class="pmcb-sub"><b>${mapName}</b></span>
 			<span class="pmcb-badge ${calCls}">${hasCalib ? 'Kalibrace OK' : 'Chybí kalibrace'}</span>
 		</div>
+		<div class="pmcb-card"><div class="pmcb-status" id="pmcb-live-status">${PmCb.state.statusText}</div></div>
 		<div class="pmcb-card">
-			<div class="pmcb-status" id="pmcb-live-status">${PmCb.state.statusText}</div>
-		</div>
-		<div class="pmcb-card">
-			<div class="pmcb-row">
-				<span>Max. postih sektoru (%):</span>
-				<input type="number" class="pmcb-input" id="pmcb-in-pen" min="0" max="100" step="5" value="${PmCb.settings.maxPenalty}">
-			</div>
-			<div class="pmcb-row">
-				<span>Stop při oslabení:</span>
-				<input type="number" class="pmcb-input" id="pmcb-in-att" min="1" max="400" step="5" value="${PmCb.settings.maxAttrition}">
-			</div>
-			<div class="pmcb-row">
-				<span>Rezerva před zavřením:</span>
-				<input type="number" class="pmcb-input" id="pmcb-in-margin" min="0" max="50" step="1" value="${PmCb.settings.stopMargin}">
-			</div>
+			<div class="pmcb-row"><span>Max. postih sektoru (%):</span><input type="number" class="pmcb-input" id="pmcb-in-pen" min="0" max="100" step="5" value="${PmCb.settings.maxPenalty}"></div>
+			<div class="pmcb-row"><span>Stop při oslabení:</span><input type="number" class="pmcb-input" id="pmcb-in-att" min="1" max="400" step="5" value="${PmCb.settings.maxAttrition}"></div>
+			<div class="pmcb-row"><span>Rezerva před zavřením:</span><input type="number" class="pmcb-input" id="pmcb-in-margin" min="0" max="50" step="1" value="${PmCb.settings.stopMargin}"></div>
 		</div>
 		<div class="pmcb-targets">${targetsHtml}</div>
 		<div class="pmcb-row">
-			<button class="pmcb-btn ${PmCb.state.armed ? 'pmcb-btn-arm armed' : 'pmcb-btn-arm'}" id="pmcb-btn-toggle" style="flex:1">
-				${PmCb.state.armed ? '⏸ Pozastavit hlídače' : '▶ Zapnout hlídače (pro F9)'}
-			</button>
-			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-btn-calib" title="3kliková kalibrace aktuální mapy">🎯 Kalibrovat</button>
+			<button class="pmcb-btn ${PmCb.state.armed ? 'pmcb-btn-arm armed' : 'pmcb-btn-arm'}" id="pmcb-btn-toggle" style="flex:1">${PmCb.state.armed ? '⏸ Pozastavit hlídače' : '▶ Zapnout hlídače (pro F9)'}</button>
+			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-btn-calib" title="3bodová kalibrace aktuální mapy">🎯 Kalibrovat</button>
 		</div>
 		<div class="pmcb-foot">${PmCb.COPYRIGHT}</div>
 	`;
@@ -1590,47 +1608,36 @@ PmCb.renderPanel = function (forceRebuild) {
 			PmCb.renderPanel(true);
 		}
 	};
-
 	document.getElementById('pmcb-in-pen').onchange = (e) => {
 		PmCb.settings.maxPenalty = Math.max(0, Math.min(100, Number(e.target.value) || 20));
-		PmCb.saveSettings();
-		PmCb.evaluateAutopilot();
-		PmCb.renderPanel(true);
+		PmCb.saveSettings(); PmCb.evaluateAutopilot(); PmCb.renderPanel(true);
 	};
 	document.getElementById('pmcb-in-att').onchange = (e) => {
 		PmCb.settings.maxAttrition = Math.max(1, Math.min(500, Number(e.target.value) || 110));
-		PmCb.saveSettings();
-		PmCb.evaluateAutopilot();
-		PmCb.renderPanel(true);
+		PmCb.saveSettings(); PmCb.evaluateAutopilot(); PmCb.renderPanel(true);
 	};
 	document.getElementById('pmcb-in-margin').onchange = (e) => {
 		PmCb.settings.stopMargin = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-		PmCb.saveSettings();
-		PmCb.evaluateAutopilot();
-		PmCb.renderPanel(true);
+		PmCb.saveSettings(); PmCb.evaluateAutopilot(); PmCb.renderPanel(true);
 	};
-
 	document.getElementById('pmcb-btn-toggle').onclick = () => PmCb.toggleArmed();
 	document.getElementById('pmcb-btn-calib').onclick = () => PmCb.startCalibWizard();
 
-	body.querySelectorAll('.pmcb-test-btn').forEach((b) => {
-		b.onclick = () => PmCb.triggerSectorTestMove(Number(b.dataset.id) || 0);
-	});
-	body.querySelectorAll('.pmcb-tune-btn').forEach((b) => {
-		b.onclick = () => PmCb.startFineTuneSector(Number(b.dataset.id) || 0);
-	});
+	body.querySelectorAll('.pmcb-test-btn').forEach((b) => { b.onclick = () => PmCb.triggerSectorTestMove(Number(b.dataset.id) || 0); });
+	body.querySelectorAll('.pmcb-tune-btn').forEach((b) => { b.onclick = () => PmCb.startFineTuneSector(Number(b.dataset.id) || 0); });
 };
 
 PmCb.boot = function () {
 	if (PmCb._booted) return;
 	PmCb._booted = true;
 
+	window.addEventListener('pointermove', PmCb.onGlobalPointerMove, { capture: true, passive: true });
 	window.addEventListener('pointerdown', PmCb.onGlobalPointerDown, { capture: true, passive: true });
+	window.addEventListener('pointerup', PmCb.onGlobalPointerUp, { capture: true, passive: true });
+	window.addEventListener('keydown', PmCb.onGlobalKeyDown, { capture: true });
 
 	const hookTimer = setInterval(() => {
-		if (PmCb.attachProxyHooks()) {
-			clearInterval(hookTimer);
-		}
+		if (PmCb.attachProxyHooks()) clearInterval(hookTimer);
 	}, 150);
 	PmCb.attachProxyHooks();
 
