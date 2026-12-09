@@ -814,8 +814,10 @@ PmCb.ingestBattleground = function (bg) {
 	const fh = (typeof FH !== 'undefined') ? FH : window.FH;
 	let ownPid = bg.currentParticipantId;
 	if (ownPid === undefined && Array.isArray(bg.battlegroundParticipants)) {
-		const ownEntry = bg.battlegroundParticipants.find((p) => p && p.clan && p.clan.id === fh?.Guild?.ID);
-		if (ownEntry) ownPid = ownEntry.participantId;
+		const ownIdx = bg.battlegroundParticipants.findIndex((p) => p && p.clan && fh?.Guild?.ID !== undefined && p.clan.id === fh.Guild.ID);
+		if (ownIdx >= 0) {
+			ownPid = bg.battlegroundParticipants[ownIdx].participantId ?? ownIdx;
+		}
 	}
 	if (ownPid !== undefined) PmCb.state.ownParticipantId = ownPid;
 
@@ -832,7 +834,7 @@ PmCb.ingestBattleground = function (bg) {
 
 	const nextSignals = {};
 	if (Array.isArray(bg.battlegroundParticipants)) {
-		const ownPart = bg.battlegroundParticipants.find((p) => p && p.participantId === PmCb.state.ownParticipantId);
+		const ownPart = bg.battlegroundParticipants.find((p, idx) => p && (p.participantId ?? idx) === PmCb.state.ownParticipantId);
 		if (ownPart && Array.isArray(ownPart.signals)) {
 			for (const sig of ownPart.signals) {
 				if (!sig) continue;
@@ -872,10 +874,19 @@ PmCb.ingestPlayerParticipant = function (pp) {
 		PmCb.state.activeTrial = pp.activeTrial;
 		changed = true;
 	}
+	const isFullDto = pp.__class__ === 'GuildBattlegroundPlayerParticipant';
+	const isParticipantLike = isFullDto || typeof pp.activeTrial === 'number' || 'isActive' in pp || 'lastTimeReset' in pp;
+
 	let level = null;
-	if (typeof pp.attrition === 'number') level = pp.attrition;
-	else if (pp.attrition && typeof pp.attrition.level === 'number') level = pp.attrition.level;
-	if (level !== null && Number.isFinite(level)) {
+	if (typeof pp.attrition === 'number') {
+		level = pp.attrition;
+	} else if (pp.attrition && typeof pp.attrition === 'object') {
+		level = (typeof pp.attrition.level === 'number') ? pp.attrition.level : 0;
+	} else if (isFullDto || (isParticipantLike && PmCb.state.attrition === null)) {
+		level = 0;
+	}
+
+	if (level !== null && Number.isFinite(level) && level !== PmCb.state.attrition) {
 		PmCb.state.attrition = level;
 		changed = true;
 	}
@@ -1054,7 +1065,9 @@ PmCb.attachProxyHooks = function () {
 		if (mth === 'getBattleground') PmCb.ingestBattleground(rd);
 		else if (mth === 'getPlayerParticipant') PmCb.ingestPlayerParticipant(rd);
 		else if (mth === 'getProvinces' || Array.isArray(rd)) PmCb.ingestProvincesArray(rd);
-		else if (rd && (rd.attrition || typeof rd.activeTrial === 'number')) PmCb.ingestPlayerParticipant(rd);
+		else if (rd && (rd.__class__ === 'GuildBattlegroundPlayerParticipant' || rd.attrition || typeof rd.activeTrial === 'number')) {
+			PmCb.ingestPlayerParticipant(rd);
+		}
 	});
 
 	fh.proxy.addWsHandler('GuildBattlegroundService', 'all', (data) => {
@@ -1065,7 +1078,7 @@ PmCb.attachProxyHooks = function () {
 			PmCb.ingestProvincesArray(rd);
 		} else if (mth === 'getAction' && rd?.action === 'province_conquered') {
 			PmCb.ingestSignalUpdate(rd, mth);
-		} else if (rd && (rd.attrition || typeof rd.activeTrial === 'number')) {
+		} else if (rd && (rd.__class__ === 'GuildBattlegroundPlayerParticipant' || rd.attrition || typeof rd.activeTrial === 'number')) {
 			PmCb.ingestPlayerParticipant(rd);
 		}
 	});
