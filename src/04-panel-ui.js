@@ -141,7 +141,6 @@ PmCb.recordCalibrationOrTunePoint = function (pt) {
 
 	const wiz = PmCb.state.calibWizard;
 	if (!wiz.active) return;
-
 	const cleanPt = { x: Math.round(pt.x), y: Math.round(pt.y) };
 	PmCb.playTone('calib');
 
@@ -215,7 +214,6 @@ PmCb.onGlobalKeyDown = function (e) {
 	if ((e.code !== 'Space' && e.key !== ' ') || e.repeat) return;
 	const tag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
 	if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-
 	e.preventDefault();
 	e.stopPropagation();
 	if (PmCb.lastPointerInPanel) {
@@ -229,17 +227,15 @@ PmCb.onGlobalKeyDown = function (e) {
 PmCb.ensurePanelDom = function () {
 	let panel = document.getElementById('pm-cb-panel');
 	if (panel) return panel;
-
 	PmCb.injectStyles();
 	panel = document.createElement('div');
 	panel.id = 'pm-cb-panel';
 	if (PmCb.settings.panelMinimized) panel.classList.add('pmcb-minimized');
 
-	const maxLeft = Math.max(10, (window.innerWidth || 1920) - 325);
+	const maxLeft = Math.max(10, (window.innerWidth || 1920) - 328);
 	const maxTop = Math.max(10, (window.innerHeight || 945) - 120);
 	panel.style.left = Math.max(6, Math.min(maxLeft, PmCb.settings.panelPos.left)) + 'px';
 	panel.style.top = Math.max(6, Math.min(maxTop, PmCb.settings.panelPos.top)) + 'px';
-
 	panel.innerHTML = `
 		<div class="pmcb-head" id="pmcb-drag-handle">
 			<div class="pmcb-head-left"><span class="pmcb-dot" id="pmcb-dot"></span><span id="pmcb-head-title">🛡️ PM CB Štít</span></div>
@@ -271,7 +267,6 @@ PmCb.ensurePanelDom = function () {
 		PmCb.settings.panelPos = { left: parseInt(panel.style.left, 10) || 16, top: parseInt(panel.style.top, 10) || 68 };
 		PmCb.saveSettings(); drag = null;
 	});
-
 	document.getElementById('pmcb-btn-sound').onclick = () => {
 		PmCb.settings.soundEnabled = !PmCb.settings.soundEnabled;
 		PmCb.saveSettings(); PmCb.renderPanel(true);
@@ -334,12 +329,14 @@ PmCb.renderPanel = function (forceRebuild) {
 	const hasCalib = Boolean(PmCb.getMapCalibration(mapId));
 	const targets = PmCb.getWatchedTargets().slice(0, 6);
 	const unl = PmCb.settings.ignoreLimits;
+	const allOpen = PmCb.settings.fightUnmarked;
 
 	const structSig = JSON.stringify({
 		w: wiz.active ? wiz.step : 0, p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id,
 		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
-		ft: PmCb.fineTuneTargetId, unl: unl, tr: PmCb.state.activeTrial,
-		tIds: targets.map((t) => `${t.id}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
+		act: PmCb.state.activeTargetId, ft: PmCb.fineTuneTargetId,
+		unl: unl, ao: allOpen, tr: PmCb.state.activeTrial,
+		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
 	const fightsLabel = PmCb.state.sessionLosses > 0
@@ -391,15 +388,17 @@ PmCb.renderPanel = function (forceRebuild) {
 	const bp = PmCb.getAttBadgeProps();
 	const calCls = hasCalib ? 'ok' : 'err';
 	const dimCls = unl ? ' pmcb-dim' : '';
+	const emptyMsg = allOpen ? 'Žádný otevřený sektor ani terč v limitu.' : 'Žádný aktivní terč 🎯 na mapě (lze otevřít Útok ručně).';
 
 	const targetsHtml = targets.length === 0
-		? '<div class="pmcb-sub">Žádný aktivní terč na mapě.</div>'
+		? `<div class="pmcb-sub">${emptyMsg}</div>`
 		: targets.map((t) => {
 			const pCls = unl ? 'inf' : (t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err'));
 			const timeOrProg = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
+			const icon = t.isFocus ? '🎯' : '⚔️';
 			return `
 				<div class="pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}">
-					<span><b>🎯 ${t.short}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
+					<span><b>${icon} ${t.short}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
 					<span>
 						<span class="pmcb-badge ${pCls}">${t.penalty}%</span>
 						<b id="pmcb-cd-${t.id}" style="margin:0 4px;">${timeOrProg}</b>
@@ -423,6 +422,9 @@ PmCb.renderPanel = function (forceRebuild) {
 			</span>
 		</div>
 		<div class="pmcb-card"><div class="pmcb-status" id="pmcb-live-status">${PmCb.state.statusText}</div></div>
+		<button class="pmcb-btn pmcb-btn-mode${allOpen ? ' active' : ''}" id="pmcb-btn-mode" title="Přepíná mezi bojem na všech otevřených sektorech (terč 🎯 má vždy přednost) a čekáním pouze na terče 🎯">
+			${allOpen ? '🗺️ Cíl: VŠECHNY OTEVŘENÉ (🎯 má přednost)' : '🎯 Cíl: JEN TERČE (+ ručně otevřený Útok)'}
+		</button>
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
 		</button>
@@ -448,6 +450,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	};
 	document.getElementById('pmcb-btn-cal-copy').onclick = () => PmCb.handleCopyCalib();
 	document.getElementById('pmcb-btn-cal-paste').onclick = () => PmCb.handlePasteCalib();
+	document.getElementById('pmcb-btn-mode').onclick = () => PmCb.toggleFightUnmarked();
 	document.getElementById('pmcb-btn-unl').onclick = () => PmCb.toggleIgnoreLimits();
 
 	document.getElementById('pmcb-in-pen').onchange = (e) => {
