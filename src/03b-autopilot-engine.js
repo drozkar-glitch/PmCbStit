@@ -3,9 +3,10 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.UNLOCK_GRACE_MS = 400;
-PmCb.CLOSE_COOLDOWN_MS = 1650;
-PmCb.LOSS_COOLDOWN_MS = 2100;
+PmCb.UNLOCK_GRACE_MS = 0;
+PmCb.PREP_LEAD_SEC = 2.5;
+PmCb.CLOSE_COOLDOWN_MS = 1850;
+PmCb.LOSS_COOLDOWN_MS = 2200;
 PmCb.FIGHT_IDLE_RESET_MS = 9500;
 PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
 
@@ -143,9 +144,10 @@ PmCb.triggerCloseAndNext = function (reason) {
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.manualProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
+	PmCb.state.lastAutoActionAt = Date.now();
 	PmCb.state.nextCooldownUntil = Date.now() + PmCb.CLOSE_COOLDOWN_MS;
 	const modeNote = PmCb.settings.fightUnmarked ? 'další terč / otevřený sektor' : 'další terč 🎯';
-	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okno a hledám ${modeNote}`;
+	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okna a hledám ${modeNote}`;
 	PmCb.playTone('next');
 	PmCb.setTitleCommand(`NEXT:${reason}`);
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
@@ -158,6 +160,7 @@ PmCb.triggerRecoverAfterLoss = function (curLoss, maxLoss) {
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
 	PmCb.state.manualProvinceId = keepManual;
+	PmCb.state.lastAutoActionAt = Date.now();
 	PmCb.state.nextCooldownUntil = Date.now() + PmCb.LOSS_COOLDOWN_MS;
 	PmCb.state.statusText = `⚠️ Prohra ${curLoss}/${maxLoss} — zavírám okna, obnovím armádu (R) a pokračuji`;
 	PmCb.playTone('loss');
@@ -173,6 +176,7 @@ PmCb.disarmWithStop = function (reason, humanMsg) {
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.manualProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
+	PmCb.state.lastAutoActionAt = Date.now();
 	PmCb.state.stopReason = reason;
 	PmCb.state.statusText = humanMsg || `STOP: ${reason}`;
 	PmCb.playTone('stop');
@@ -338,6 +342,7 @@ PmCb.evaluateAutopilot = function () {
 					PmCb.state.phase = 'SCANNING';
 				} else {
 					PmCb.state.phase = 'OPEN';
+					PmCb.state.openStartedAt = nowMs;
 				}
 			} else {
 				const p = check.prov;
@@ -350,6 +355,14 @@ PmCb.evaluateAutopilot = function () {
 				PmCb.setTitleCommand(`FIGHT:${p.id}`);
 				return;
 			}
+		}
+	}
+
+	if (PmCb.state.phase === 'OPEN' && PmCb.state.activeTargetId !== null) {
+		const openChk = PmCb.checkProvinceEligibility(PmCb.state.activeTargetId, nowSec, { allowWithoutFocus: PmCb.settings.fightUnmarked });
+		if (!openChk.ok && (nowMs - (PmCb.state.openStartedAt || 0)) > 300) {
+			PmCb.triggerCloseAndNext(openChk.code);
+			return;
 		}
 	}
 
@@ -370,9 +383,14 @@ PmCb.evaluateAutopilot = function () {
 			PmCb.setTitleCommand('WAIT:CHYBA_POZICE');
 			return;
 		}
-		const isNewTarget = PmCb.state.activeTargetId !== readyTarget.id || PmCb.state.phase !== 'OPEN';
+		const wasPrepped = (PmCb.state.phase === 'PREP' && PmCb.state.activeTargetId === readyTarget.id);
+		const isNewTarget = !wasPrepped && (PmCb.state.activeTargetId !== readyTarget.id || PmCb.state.phase !== 'OPEN');
+		if (PmCb.state.phase !== 'OPEN' || PmCb.state.activeTargetId !== readyTarget.id) {
+			PmCb.state.openStartedAt = nowMs;
+		}
 		PmCb.state.activeTargetId = readyTarget.id;
 		PmCb.state.phase = 'OPEN';
+		PmCb.state.lastAutoActionAt = nowMs;
 		PmCb.state.currentCameraStop = pos.stopCode;
 		const icon = readyTarget.isFocus ? '🎯' : '⚔️';
 		const modeTag = PmCb.settings.ignoreLimits ? '♾️ ' : '';
@@ -380,6 +398,31 @@ PmCb.evaluateAutopilot = function () {
 		if (isNewTarget) PmCb.playTone('start');
 		PmCb.setTitleCommand(`OPEN:${readyTarget.id}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`);
 		return;
+	}
+
+	const prepCandidate = targets.find((t) =>
+		!t.unlocked &&
+		t.adjacent &&
+		(t.isFocus || PmCb.settings.fightUnmarked) &&
+		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
+		t.remainingSec > 0 &&
+		t.remainingSec <= PmCb.PREP_LEAD_SEC
+	);
+
+	if (prepCandidate) {
+		const prepPos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, prepCandidate.id);
+		if (prepPos.ok) {
+			const isNewPrep = (PmCb.state.phase !== 'PREP' || PmCb.state.activeTargetId !== prepCandidate.id);
+			PmCb.state.phase = 'PREP';
+			PmCb.state.activeTargetId = prepCandidate.id;
+			PmCb.state.lastAutoActionAt = nowMs;
+			PmCb.state.currentCameraStop = prepPos.stopCode;
+			const pIcon = prepCandidate.isFocus ? '🎯 ' : '⚔️ ';
+			PmCb.state.statusText = `⚡ Příprava na ${pIcon}${prepCandidate.short} (${prepCandidate.remainingSec.toFixed(1)}s → doraz ${prepPos.stopCode})`;
+			if (isNewPrep) PmCb.playTone('calib');
+			PmCb.setTitleCommand(`PREP:${prepCandidate.id}:${prepPos.stopCode}:${prepPos.screenX}:${prepPos.screenY}`);
+			return;
+		}
 	}
 
 	PmCb.state.phase = 'SCANNING';
@@ -408,9 +451,9 @@ PmCb.evaluateAutopilot = function () {
 	PmCb.state.statusText = PmCb.settings.fightUnmarked
 		? (PmCb.settings.ignoreLimits
 			? '🔍 Hlídám mapu (♾️ vše otevřené) — čekám na sousední sektor'
-			: `🔍 Hlídám mapu — žádný otevřený sektor ≤ ${PmCb.settings.maxPenalty}%`)
+			: `🔍 Hlídám mapu — žádný otevřený sektor do ${PmCb.settings.maxPenalty}%`)
 		: (PmCb.settings.ignoreLimits
 			? '🔍 Hlídám terče 🎯 (♾️ bez limitů) — nebo otevři Útok ručně'
-			: `🔍 Hlídám terče 🎯 ≤ ${PmCb.settings.maxPenalty}% — nebo otevři Útok ručně`);
+			: `🔍 Hlídám terče 🎯 do ${PmCb.settings.maxPenalty}% — nebo otevři Útok ručně`);
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };

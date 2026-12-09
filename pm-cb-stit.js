@@ -764,8 +764,7 @@ PmCb.extractBattlegroundProvinceId = function (data, postData) {
 			(typeof bt.__class__ === 'string' && bt.__class__.indexOf('Battleground') >= 0);
 		if (isBg) {
 			return ('provinceId' in bt && bt.provinceId !== undefined && bt.provinceId !== null)
-				? (Number(bt.provinceId) || 0)
-				: 0;
+				? (Number(bt.provinceId) || 0) : 0;
 		}
 		if ('provinceId' in bt && bt.provinceId !== undefined && bt.provinceId !== null && PmCb.state.activeMap === 'gg') {
 			return Number(bt.provinceId) || 0;
@@ -805,6 +804,27 @@ PmCb.extractBattlegroundProvinceId = function (data, postData) {
 	return null;
 };
 
+PmCb.lockAndSkipActiveProvince = function (reasonCode, explicitPid) {
+	const pid = (explicitPid !== undefined && explicitPid !== null)
+		? (Number(explicitPid) || 0)
+		: (PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId ?? PmCb.state.lastPreviewProvinceId);
+
+	if (pid !== null && pid !== undefined && PmCb.state.provinces[pid]) {
+		const minLock = PmCb.getGameNowSec() + 45;
+		if ((PmCb.state.provinces[pid].lockedUntil || 0) < minLock) {
+			PmCb.state.provinces[pid].lockedUntil = minLock;
+		}
+	}
+	if (PmCb.state.armed) PmCb.triggerCloseAndNext(reasonCode || 'SEKTOR_ZAMCEN');
+};
+
+PmCb.isRpcErrorPayload = function (rd) {
+	if (!rd || typeof rd !== 'object') return false;
+	if (rd.__class__ === 'Error' || rd.__class__ === 'Exception') return true;
+	if (typeof rd.error_code === 'number' && rd.error_code !== 0) return true;
+	return Boolean(rd.error || rd.exception);
+};
+
 PmCb.ingestBattleground = function (bg) {
 	if (!bg || !bg.map) return;
 	const mapId = bg.map.id || PmCb.state.mapId;
@@ -815,9 +835,7 @@ PmCb.ingestBattleground = function (bg) {
 	let ownPid = bg.currentParticipantId;
 	if (ownPid === undefined && Array.isArray(bg.battlegroundParticipants)) {
 		const ownIdx = bg.battlegroundParticipants.findIndex((p) => p && p.clan && fh?.Guild?.ID !== undefined && p.clan.id === fh.Guild.ID);
-		if (ownIdx >= 0) {
-			ownPid = bg.battlegroundParticipants[ownIdx].participantId ?? ownIdx;
-		}
+		if (ownIdx >= 0) ownPid = bg.battlegroundParticipants[ownIdx].participantId ?? ownIdx;
 	}
 	if (ownPid !== undefined) PmCb.state.ownParticipantId = ownPid;
 
@@ -851,9 +869,7 @@ PmCb.ingestBattleground = function (bg) {
 		const sType = (rp && typeof rp.signal === 'string') ? rp.signal.toLowerCase() : '';
 		if (sType === 'focus' || sType === 'ignore') {
 			const spid = (rp.id !== undefined) ? (Number(rp.id) || 0) : i;
-			if (nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) {
-				nextSignals[spid] = sType;
-			}
+			if (nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) nextSignals[spid] = sType;
 		}
 	}
 	PmCb.state.signals = nextSignals;
@@ -878,13 +894,9 @@ PmCb.ingestPlayerParticipant = function (pp) {
 	const isParticipantLike = isFullDto || typeof pp.activeTrial === 'number' || 'isActive' in pp || 'lastTimeReset' in pp;
 
 	let level = null;
-	if (typeof pp.attrition === 'number') {
-		level = pp.attrition;
-	} else if (pp.attrition && typeof pp.attrition === 'object') {
-		level = (typeof pp.attrition.level === 'number') ? pp.attrition.level : 0;
-	} else if (isFullDto || (isParticipantLike && PmCb.state.attrition === null)) {
-		level = 0;
-	}
+	if (typeof pp.attrition === 'number') level = pp.attrition;
+	else if (pp.attrition && typeof pp.attrition === 'object') level = (typeof pp.attrition.level === 'number') ? pp.attrition.level : 0;
+	else if (isFullDto || (isParticipantLike && PmCb.state.attrition === null)) level = 0;
 
 	if (level !== null && Number.isFinite(level) && level !== PmCb.state.attrition) {
 		PmCb.state.attrition = level;
@@ -920,12 +932,12 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 		}
 		return;
 	}
-	const isSigObj = dto.__class__ === 'GuildBattlegroundSignal' ||
+	const isSigObj = (typeof dto.__class__ === 'string' && dto.__class__.indexOf('Signal') >= 0) ||
 		'signal' in dto || 'provinceId' in dto ||
 		(typeof methodHint === 'string' && methodHint.toLowerCase().indexOf('signal') >= 0);
 	if (!isSigObj) return;
 
-	const pid = Number(dto.provinceId ?? dto.id ?? 0) || 0;
+	const pid = Number(dto.provinceId ?? dto.province?.id ?? dto.id ?? 0) || 0;
 	const mLow = String(methodHint || '').toLowerCase();
 	const rawSig = typeof dto.signal === 'string' ? dto.signal.toLowerCase().trim() : '';
 
@@ -937,6 +949,16 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 		}
 	} else {
 		delete PmCb.state.signals[pid];
+	}
+
+	if (PmCb.state.armed && PmCb.settings.respectIgnore && PmCb.state.signals[pid] === 'ignore') {
+		const hitActive = (PmCb.state.activeTargetId === pid || PmCb.state.engagedProvinceId === pid || PmCb.state.manualProvinceId === pid);
+		if (hitActive && (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN')) {
+			PmCb.triggerCloseAndNext('STOP_ZNACKA');
+		} else if (hitActive && PmCb.state.phase === 'PREP') {
+			PmCb.state.activeTargetId = null;
+			PmCb.state.phase = 'SCANNING';
+		}
 	}
 };
 
@@ -963,7 +985,13 @@ PmCb.syncFromForgeHammerGlobals = function () {
 };
 
 PmCb.handleArmyPreviewRpc = function (data, postData) {
+	const rd = (data && data.responseData) || {};
 	const previewPid = PmCb.extractBattlegroundProvinceId(data, postData);
+
+	if (PmCb.isRpcErrorPayload(rd)) {
+		if (PmCb.state.activeMap === 'gg') PmCb.lockAndSkipActiveProvince('SEKTOR_ZAMCEN', previewPid);
+		return;
+	}
 	if (PmCb.state.activeMap === 'gg') {
 		PmCb.state.lastPreviewProvinceId = previewPid;
 		PmCb.state.lastPreviewAt = Date.now();
@@ -1008,11 +1036,17 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 	}
 
 	if (PmCb.state.phase !== 'CLOSING') {
+		if ((Date.now() - (PmCb.state.lastAutoActionAt || 0)) < 2400) return;
+
 		if (previewPid !== null) {
 			const chkManual = PmCb.checkProvinceEligibility(previewPid, null, { allowWithoutFocus: true });
 			if (!chkManual.ok) {
 				const sLbl = PmCb.state.provinces[previewPid]?.short || ('ID ' + previewPid);
 				PmCb.state.statusText = `⚠️ Ručně otevřený ${sLbl} přeskočen (${chkManual.code})`;
+				if (chkManual.code === 'STOP_ZNACKA') {
+					PmCb.triggerCloseAndNext('STOP_ZNACKA');
+					return;
+				}
 				if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 				return;
 			}
@@ -1083,11 +1117,16 @@ PmCb.attachProxyHooks = function () {
 		}
 	});
 
-	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'all', (data) => {
+	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'updateSignal', (data) => {
 		if (!data) return;
-		const mth = data.requestMethod || 'updateSignal';
 		const payload = (data.responseData !== undefined) ? data.responseData : data;
-		PmCb.ingestSignalUpdate(payload, mth);
+		PmCb.ingestSignalUpdate(payload, 'updateSignal');
+	});
+
+	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'all', (data) => {
+		if (!data || data.requestMethod === 'updateSignal') return;
+		const payload = (data.responseData !== undefined) ? data.responseData : data;
+		PmCb.ingestSignalUpdate(payload, data.requestMethod || 'updateSignal');
 	});
 
 	fh.proxy.addHandler('GuildBattlegroundSignalsService', 'all', (data, postData) => {
@@ -1106,6 +1145,12 @@ PmCb.attachProxyHooks = function () {
 		}
 	});
 
+	fh.proxy.addHandler('ExceptionService', 'all', () => {
+		if (PmCb.state.armed && PmCb.state.activeMap === 'gg' && (PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'FIGHT')) {
+			PmCb.lockAndSkipActiveProvince('SEKTOR_ZAMCEN');
+		}
+	});
+
 	fh.proxy.addHandler('BattlefieldService', 'all', (data, postData) => {
 		if (!data) return;
 		const mth = data.requestMethod;
@@ -1117,11 +1162,11 @@ PmCb.attachProxyHooks = function () {
 		}
 
 		if (mth === 'startByBattleType') {
-			if ([901, 902].includes(rd.error_code)) {
-				if (PmCb.state.armed) PmCb.triggerCloseAndNext('SEKTOR_ZAVREN');
+			const foughtPid = PmCb.extractBattlegroundProvinceId(data, postData);
+			if (PmCb.isRpcErrorPayload(rd)) {
+				if (PmCb.state.activeMap === 'gg') PmCb.lockAndSkipActiveProvince('SEKTOR_ZAVREN', foughtPid);
 				return;
 			}
-			const foughtPid = PmCb.extractBattlegroundProvinceId(data, postData);
 			if (rd.battleType?.type === 'battleground' || foughtPid !== null || PmCb.state.activeMap === 'gg') {
 				PmCb.state.sessionFights += 1;
 				PmCb.state.lastBattleAt = Date.now();
@@ -1191,9 +1236,10 @@ PmCb.attachProxyHooks = function () {
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.UNLOCK_GRACE_MS = 400;
-PmCb.CLOSE_COOLDOWN_MS = 1650;
-PmCb.LOSS_COOLDOWN_MS = 2100;
+PmCb.UNLOCK_GRACE_MS = 0;
+PmCb.PREP_LEAD_SEC = 2.5;
+PmCb.CLOSE_COOLDOWN_MS = 1850;
+PmCb.LOSS_COOLDOWN_MS = 2200;
 PmCb.FIGHT_IDLE_RESET_MS = 9500;
 PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
 
@@ -1331,9 +1377,10 @@ PmCb.triggerCloseAndNext = function (reason) {
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.manualProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
+	PmCb.state.lastAutoActionAt = Date.now();
 	PmCb.state.nextCooldownUntil = Date.now() + PmCb.CLOSE_COOLDOWN_MS;
 	const modeNote = PmCb.settings.fightUnmarked ? 'další terč / otevřený sektor' : 'další terč 🎯';
-	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okno a hledám ${modeNote}`;
+	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okna a hledám ${modeNote}`;
 	PmCb.playTone('next');
 	PmCb.setTitleCommand(`NEXT:${reason}`);
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
@@ -1346,6 +1393,7 @@ PmCb.triggerRecoverAfterLoss = function (curLoss, maxLoss) {
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
 	PmCb.state.manualProvinceId = keepManual;
+	PmCb.state.lastAutoActionAt = Date.now();
 	PmCb.state.nextCooldownUntil = Date.now() + PmCb.LOSS_COOLDOWN_MS;
 	PmCb.state.statusText = `⚠️ Prohra ${curLoss}/${maxLoss} — zavírám okna, obnovím armádu (R) a pokračuji`;
 	PmCb.playTone('loss');
@@ -1361,6 +1409,7 @@ PmCb.disarmWithStop = function (reason, humanMsg) {
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.manualProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
+	PmCb.state.lastAutoActionAt = Date.now();
 	PmCb.state.stopReason = reason;
 	PmCb.state.statusText = humanMsg || `STOP: ${reason}`;
 	PmCb.playTone('stop');
@@ -1526,6 +1575,7 @@ PmCb.evaluateAutopilot = function () {
 					PmCb.state.phase = 'SCANNING';
 				} else {
 					PmCb.state.phase = 'OPEN';
+					PmCb.state.openStartedAt = nowMs;
 				}
 			} else {
 				const p = check.prov;
@@ -1538,6 +1588,14 @@ PmCb.evaluateAutopilot = function () {
 				PmCb.setTitleCommand(`FIGHT:${p.id}`);
 				return;
 			}
+		}
+	}
+
+	if (PmCb.state.phase === 'OPEN' && PmCb.state.activeTargetId !== null) {
+		const openChk = PmCb.checkProvinceEligibility(PmCb.state.activeTargetId, nowSec, { allowWithoutFocus: PmCb.settings.fightUnmarked });
+		if (!openChk.ok && (nowMs - (PmCb.state.openStartedAt || 0)) > 300) {
+			PmCb.triggerCloseAndNext(openChk.code);
+			return;
 		}
 	}
 
@@ -1558,9 +1616,14 @@ PmCb.evaluateAutopilot = function () {
 			PmCb.setTitleCommand('WAIT:CHYBA_POZICE');
 			return;
 		}
-		const isNewTarget = PmCb.state.activeTargetId !== readyTarget.id || PmCb.state.phase !== 'OPEN';
+		const wasPrepped = (PmCb.state.phase === 'PREP' && PmCb.state.activeTargetId === readyTarget.id);
+		const isNewTarget = !wasPrepped && (PmCb.state.activeTargetId !== readyTarget.id || PmCb.state.phase !== 'OPEN');
+		if (PmCb.state.phase !== 'OPEN' || PmCb.state.activeTargetId !== readyTarget.id) {
+			PmCb.state.openStartedAt = nowMs;
+		}
 		PmCb.state.activeTargetId = readyTarget.id;
 		PmCb.state.phase = 'OPEN';
+		PmCb.state.lastAutoActionAt = nowMs;
 		PmCb.state.currentCameraStop = pos.stopCode;
 		const icon = readyTarget.isFocus ? '🎯' : '⚔️';
 		const modeTag = PmCb.settings.ignoreLimits ? '♾️ ' : '';
@@ -1568,6 +1631,31 @@ PmCb.evaluateAutopilot = function () {
 		if (isNewTarget) PmCb.playTone('start');
 		PmCb.setTitleCommand(`OPEN:${readyTarget.id}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`);
 		return;
+	}
+
+	const prepCandidate = targets.find((t) =>
+		!t.unlocked &&
+		t.adjacent &&
+		(t.isFocus || PmCb.settings.fightUnmarked) &&
+		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
+		t.remainingSec > 0 &&
+		t.remainingSec <= PmCb.PREP_LEAD_SEC
+	);
+
+	if (prepCandidate) {
+		const prepPos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, prepCandidate.id);
+		if (prepPos.ok) {
+			const isNewPrep = (PmCb.state.phase !== 'PREP' || PmCb.state.activeTargetId !== prepCandidate.id);
+			PmCb.state.phase = 'PREP';
+			PmCb.state.activeTargetId = prepCandidate.id;
+			PmCb.state.lastAutoActionAt = nowMs;
+			PmCb.state.currentCameraStop = prepPos.stopCode;
+			const pIcon = prepCandidate.isFocus ? '🎯 ' : '⚔️ ';
+			PmCb.state.statusText = `⚡ Příprava na ${pIcon}${prepCandidate.short} (${prepCandidate.remainingSec.toFixed(1)}s → doraz ${prepPos.stopCode})`;
+			if (isNewPrep) PmCb.playTone('calib');
+			PmCb.setTitleCommand(`PREP:${prepCandidate.id}:${prepPos.stopCode}:${prepPos.screenX}:${prepPos.screenY}`);
+			return;
+		}
 	}
 
 	PmCb.state.phase = 'SCANNING';
@@ -1596,10 +1684,10 @@ PmCb.evaluateAutopilot = function () {
 	PmCb.state.statusText = PmCb.settings.fightUnmarked
 		? (PmCb.settings.ignoreLimits
 			? '🔍 Hlídám mapu (♾️ vše otevřené) — čekám na sousední sektor'
-			: `🔍 Hlídám mapu — žádný otevřený sektor ≤ ${PmCb.settings.maxPenalty}%`)
+			: `🔍 Hlídám mapu — žádný otevřený sektor do ${PmCb.settings.maxPenalty}%`)
 		: (PmCb.settings.ignoreLimits
 			? '🔍 Hlídám terče 🎯 (♾️ bez limitů) — nebo otevři Útok ručně'
-			: `🔍 Hlídám terče 🎯 ≤ ${PmCb.settings.maxPenalty}% — nebo otevři Útok ručně`);
+			: `🔍 Hlídám terče 🎯 do ${PmCb.settings.maxPenalty}% — nebo otevři Útok ručně`);
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };
 
