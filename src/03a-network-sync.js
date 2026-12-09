@@ -121,8 +121,10 @@ PmCb.ingestBattleground = function (bg) {
 
 PmCb.ingestPlayerParticipant = function (pp) {
 	if (!pp || typeof pp !== 'object') return;
-	if (typeof pp.activeTrial === 'number') {
+	let changed = false;
+	if (typeof pp.activeTrial === 'number' && pp.activeTrial !== PmCb.state.activeTrial) {
 		PmCb.state.activeTrial = pp.activeTrial;
+		changed = true;
 	}
 	let level = null;
 	if (typeof pp.attrition === 'number') {
@@ -132,6 +134,9 @@ PmCb.ingestPlayerParticipant = function (pp) {
 	}
 	if (level !== null && Number.isFinite(level)) {
 		PmCb.state.attrition = level;
+		changed = true;
+	}
+	if (changed) {
 		PmCb.evaluateAutopilot();
 		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 	}
@@ -217,7 +222,7 @@ PmCb.attachProxyHooks = function () {
 			PmCb.ingestPlayerParticipant(rd);
 		} else if (mth === 'getProvinces' || Array.isArray(rd)) {
 			PmCb.ingestProvincesArray(rd);
-		} else if (rd && rd.attrition) {
+		} else if (rd && (rd.attrition || typeof rd.activeTrial === 'number')) {
 			PmCb.ingestPlayerParticipant(rd);
 		}
 	});
@@ -230,7 +235,7 @@ PmCb.attachProxyHooks = function () {
 			PmCb.ingestProvincesArray(rd);
 		} else if (mth === 'getAction' && rd?.action === 'province_conquered') {
 			PmCb.ingestSignalUpdate(rd);
-		} else if (rd && rd.attrition) {
+		} else if (rd && (rd.attrition || typeof rd.activeTrial === 'number')) {
 			PmCb.ingestPlayerParticipant(rd);
 		}
 	});
@@ -263,7 +268,7 @@ PmCb.attachProxyHooks = function () {
 					PmCb.triggerCloseAndNext(check.code);
 					return;
 				}
-				if (PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
+				if (!PmCb.settings.ignoreLimits && PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
 					PmCb.disarmWithStop(`OSLABENI_${PmCb.state.attrition}`);
 					return;
 				}
@@ -287,11 +292,24 @@ PmCb.attachProxyHooks = function () {
 				PmCb.state.lastBattleAt = Date.now();
 
 				if (rd.isAutoBattle === false || rd.state?.winnerBit === 2) {
+					PmCb.state.sessionLosses += 1;
+					PmCb.state.consecutiveLosses += 1;
+					const maxLoss = Math.max(1, Number(PmCb.settings.maxConsecutiveLosses) || 3);
+
 					if (PmCb.state.armed) {
-						PmCb.disarmWithStop('PROHRA_BITVY', 'STOP: Bitva nebyla vyhrána automatem — zkontroluj armádu!');
+						if (PmCb.state.consecutiveLosses >= maxLoss) {
+							PmCb.disarmWithStop(
+								`PROHRA_${PmCb.state.consecutiveLosses}X`,
+								`STOP: ${PmCb.state.consecutiveLosses} prohry v řadě — zkontroluj armádu!`
+							);
+						} else {
+							PmCb.triggerRecoverAfterLoss(PmCb.state.consecutiveLosses, maxLoss);
+						}
 					}
 					return;
 				}
+
+				PmCb.state.consecutiveLosses = 0;
 
 				if (PmCb.state.armed && rd.battleType && ('provinceId' in rd.battleType)) {
 					const foughtPid = Number(rd.battleType.provinceId) || 0;

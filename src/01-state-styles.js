@@ -3,36 +3,69 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.0.0';
+PmCb.VERSION = '1.1.0';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
 
-PmCb.DEFAULT_SETTINGS = {
-	maxPenalty: 20,
-	maxAttrition: 110,
-	stopMargin: 0,
-	requireFocus: true,
-	respectIgnore: true,
-	soundEnabled: true,
-	panelMinimized: false,
-	panelPos: { top: 68, left: 16 }
+PmCb.WORLD_LETTERS = {
+	1: 'A', 2: 'B', 3: 'C', 4: 'D', 5: 'E', 6: 'F', 7: 'G', 8: 'H',
+	9: 'J', 10: 'K', 11: 'L', 12: 'M', 13: 'N', 14: 'O', 15: 'P'
 };
 
+PmCb.detectWorldInfo = function () {
+	const host = String((window.location && window.location.hostname) || '').toLowerCase();
+	const m = host.match(/^([a-z]+)(\d+)\./);
+	if (!m) {
+		return { code: 'unknown', label: 'Svět ?', letter: '?', isWorldH: false };
+	}
+	const region = m[1];
+	const num = Number(m[2]) || 0;
+	const letter = PmCb.WORLD_LETTERS[num] || String(num);
+	const isWorldH = (region === 'cz' && num === 8);
+	const label = (region === 'cz') ? `Svět ${letter}` : `${region.toUpperCase()}${num} (${letter})`;
+	return { code: `${region}${num}`, label, letter, isWorldH };
+};
+
+PmCb.worldInfo = PmCb.detectWorldInfo();
+
+PmCb.getWorldDefaults = function () {
+	const isH = PmCb.worldInfo.isWorldH;
+	return {
+		maxPenalty: 20,
+		maxAttrition: isH ? 110 : 40,
+		stopMargin: 0,
+		ignoreLimits: false,
+		maxConsecutiveLosses: 3,
+		requireFocus: true,
+		respectIgnore: true,
+		soundEnabled: true,
+		panelMinimized: false,
+		panelPos: { top: 68, left: 16 }
+	};
+};
+
+PmCb.DEFAULT_SETTINGS = PmCb.getWorldDefaults();
+
 PmCb.loadSettings = function () {
+	const defs = PmCb.getWorldDefaults();
 	try {
 		const raw = localStorage.getItem(PmCb.STORAGE_KEY);
 		const parsed = raw ? JSON.parse(raw) : {};
-		const merged = Object.assign({}, PmCb.DEFAULT_SETTINGS, parsed || {});
-		merged.maxPenalty = Number.isFinite(Number(merged.maxPenalty)) ? Math.max(0, Math.min(100, Number(merged.maxPenalty))) : 20;
-		merged.maxAttrition = Number.isFinite(Number(merged.maxAttrition)) ? Math.max(1, Math.min(500, Number(merged.maxAttrition))) : 110;
+		const merged = Object.assign({}, defs, parsed || {});
+		merged.maxPenalty = Number.isFinite(Number(merged.maxPenalty)) ? Math.max(0, Math.min(100, Number(merged.maxPenalty))) : defs.maxPenalty;
+		merged.maxAttrition = Number.isFinite(Number(merged.maxAttrition)) ? Math.max(1, Math.min(1000, Number(merged.maxAttrition))) : defs.maxAttrition;
 		merged.stopMargin = Number.isFinite(Number(merged.stopMargin)) ? Math.max(0, Math.min(100, Number(merged.stopMargin))) : 0;
+		merged.ignoreLimits = Boolean(merged.ignoreLimits);
+		merged.maxConsecutiveLosses = Number.isFinite(Number(merged.maxConsecutiveLosses))
+			? Math.max(1, Math.min(15, Math.round(Number(merged.maxConsecutiveLosses))))
+			: 3;
 		if (!merged.panelPos || typeof merged.panelPos.top !== 'number' || typeof merged.panelPos.left !== 'number') {
 			merged.panelPos = { top: 68, left: 16 };
 		}
 		return merged;
 	} catch (_) {
-		return Object.assign({}, PmCb.DEFAULT_SETTINGS);
+		return Object.assign({}, defs);
 	}
 };
 
@@ -65,8 +98,46 @@ PmCb.saveCalibStore = function () {
 	} catch (_) {}
 };
 
+PmCb.exportCalibJson = function () {
+	return JSON.stringify({
+		pmCbCalibV1: true,
+		sourceWorld: PmCb.worldInfo.code,
+		maps: PmCb.calibStore.maps || {},
+		sectorOffsets: PmCb.calibStore.sectorOffsets || {}
+	});
+};
+
+PmCb.importCalibJson = function (rawText) {
+	try {
+		const txt = String(rawText || '').trim();
+		if (!txt) return { ok: false, error: 'Prázdná schránka nebo vstup.' };
+		const parsed = JSON.parse(txt);
+		if (!parsed || typeof parsed !== 'object' || !parsed.maps || typeof parsed.maps !== 'object') {
+			return { ok: false, error: 'Neplatný formát kalibrace.' };
+		}
+		let count = 0;
+		for (const [mId, cal] of Object.entries(parsed.maps)) {
+			if (cal && Number.isFinite(Number(cal.scaleX)) && Number.isFinite(Number(cal.scaleY))) {
+				PmCb.calibStore.maps[mId] = cal;
+				count += 1;
+			}
+		}
+		if (count === 0) {
+			return { ok: false, error: 'Data neobsahují žádnou platnou kalibraci mapy.' };
+		}
+		if (parsed.sectorOffsets && typeof parsed.sectorOffsets === 'object') {
+			Object.assign(PmCb.calibStore.sectorOffsets, parsed.sectorOffsets);
+		}
+		PmCb.saveCalibStore();
+		return { ok: true, count };
+	} catch (_) {
+		return { ok: false, error: 'Nepodařilo se přečíst JSON kalibrace.' };
+	}
+};
+
 PmCb.state = {
 	armed: false,
+	userPaused: false,
 	activeMap: 'main',
 	mapId: null,
 	ownParticipantId: null,
@@ -83,8 +154,11 @@ PmCb.state = {
 	openStartedAt: 0,
 	openAttempts: 0,
 	nextCooldownUntil: 0,
+	fightEnteredAt: 0,
 	lastBattleAt: 0,
 	sessionFights: 0,
+	sessionLosses: 0,
+	consecutiveLosses: 0,
 	currentCameraStop: null,
 	lastMouseScreen: { x: 960, y: 540 },
 	testOverride: null,
@@ -163,6 +237,7 @@ PmCb.playTone = function (kind) {
 		const patterns = {
 			start: [{ f: 660, d: 0.08, t: 0 }, { f: 880, d: 0.11, t: 0.1 }],
 			next: [{ f: 587, d: 0.09, t: 0 }, { f: 523, d: 0.11, t: 0.11 }],
+			loss: [{ f: 370, d: 0.11, t: 0 }, { f: 440, d: 0.11, t: 0.13 }],
 			stop: [{ f: 440, d: 0.14, t: 0 }, { f: 330, d: 0.18, t: 0.16 }, { f: 262, d: 0.24, t: 0.36 }],
 			calib: [{ f: 784, d: 0.08, t: 0 }]
 		};
@@ -199,15 +274,16 @@ PmCb.injectStyles = function () {
 			--pmcb-ok: #10b981;
 			--pmcb-warn: #f59e0b;
 			--pmcb-err: #ef4444;
+			--pmcb-inf: #38bdf8;
 			position: fixed;
 			z-index: 999990;
-			width: 306px;
+			width: 314px;
 			background: var(--pmcb-bg);
 			color: var(--pmcb-text);
 			border: 1.5px solid var(--pmcb-border);
 			border-radius: 10px;
 			box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
-			font: 500 12px/1.38 "Segoe UI", system-ui, -apple-system, sans-serif;
+			font: 500 12px/1.36 "Segoe UI", system-ui, -apple-system, sans-serif;
 			user-select: none;
 			backdrop-filter: blur(8px);
 		}
@@ -222,9 +298,10 @@ PmCb.injectStyles = function () {
 				--pmcb-ok: #059669;
 				--pmcb-warn: #d97706;
 				--pmcb-err: #dc2626;
+				--pmcb-inf: #0284c7;
 			}
 		}
-		#pm-cb-panel.pmcb-minimized { width: 226px; }
+		#pm-cb-panel.pmcb-minimized { width: 236px; }
 		#pm-cb-panel.pmcb-minimized .pmcb-body { display: none; }
 		.pmcb-head {
 			display: flex; align-items: center; justify-content: space-between;
@@ -238,17 +315,19 @@ PmCb.injectStyles = function () {
 		.pmcb-dot.ok { background: var(--pmcb-ok); box-shadow: 0 0 8px var(--pmcb-ok); }
 		.pmcb-dot.warn { background: var(--pmcb-warn); box-shadow: 0 0 8px var(--pmcb-warn); }
 		.pmcb-dot.err { background: var(--pmcb-err); box-shadow: 0 0 8px var(--pmcb-err); }
+		.pmcb-dot.inf { background: var(--pmcb-inf); box-shadow: 0 0 8px var(--pmcb-inf); }
 		.pmcb-icon-btn {
 			background: transparent; color: var(--pmcb-text); border: 0;
 			cursor: pointer; font-size: 13px; padding: 2px 5px; border-radius: 4px;
 		}
 		.pmcb-icon-btn:hover { background: var(--pmcb-surface); }
-		.pmcb-body { padding: 8px 10px 9px; display: flex; flex-direction: column; gap: 7px; }
+		.pmcb-body { padding: 8px 10px 9px; display: flex; flex-direction: column; gap: 6px; }
 		.pmcb-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 		.pmcb-card {
 			background: var(--pmcb-surface); border-radius: 7px; padding: 6px 8px;
 			display: flex; flex-direction: column; gap: 4px;
 		}
+		.pmcb-row.pmcb-dim { opacity: 0.42; pointer-events: none; }
 		.pmcb-status { font-weight: 700; font-size: 11.5px; word-break: break-word; }
 		.pmcb-sub { font-size: 11px; color: var(--pmcb-muted); }
 		.pmcb-badge {
@@ -258,13 +337,22 @@ PmCb.injectStyles = function () {
 		.pmcb-badge.ok { background: rgba(16, 185, 129, 0.22); color: var(--pmcb-ok); }
 		.pmcb-badge.warn { background: rgba(245, 158, 11, 0.22); color: var(--pmcb-warn); }
 		.pmcb-badge.err { background: rgba(239, 68, 68, 0.22); color: var(--pmcb-err); }
+		.pmcb-badge.inf { background: rgba(56, 189, 248, 0.22); color: var(--pmcb-inf); }
 		.pmcb-btn {
 			cursor: pointer; border: 0; border-radius: 6px; padding: 6px 9px;
-			font: 700 12px/1.2 inherit; transition: filter 0.12s;
+			font: 700 11.5px/1.2 inherit; transition: filter 0.12s;
 		}
 		.pmcb-btn:hover { filter: brightness(1.08); }
 		.pmcb-btn-arm { background: var(--pmcb-ok); color: #fff; width: 100%; }
 		.pmcb-btn-arm.armed { background: var(--pmcb-err); }
+		.pmcb-btn-unl {
+			width: 100%; background: var(--pmcb-surface); color: var(--pmcb-text);
+			border: 1px solid rgba(148,163,184,0.35); padding: 5px 8px;
+		}
+		.pmcb-btn-unl.active {
+			background: rgba(56, 189, 248, 0.22); color: var(--pmcb-inf);
+			border: 1.5px solid var(--pmcb-inf);
+		}
 		.pmcb-btn-sec { background: var(--pmcb-surface); color: var(--pmcb-text); border: 1px solid rgba(148,163,184,0.3); font-size: 11px; padding: 4px 7px; }
 		.pmcb-input, .pmcb-select {
 			background: var(--pmcb-bg); color: var(--pmcb-text);
@@ -272,7 +360,7 @@ PmCb.injectStyles = function () {
 			padding: 2px 5px; font: 600 11.5px inherit;
 		}
 		.pmcb-input { width: 52px; text-align: center; }
-		.pmcb-targets { max-height: 126px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+		.pmcb-targets { max-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 		.pmcb-trow {
 			display: flex; align-items: center; justify-content: space-between; gap: 4px;
 			padding: 3px 6px; border-radius: 5px; background: rgba(148,163,184,0.1); font-size: 11px;
