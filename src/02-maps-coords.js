@@ -156,6 +156,18 @@ PmCb.getModelCoords = function (mapId, provId) {
 	if (mapId === 'volcano_archipelago') {
 		return { mx: meta.x, my: meta.y };
 	}
+	if (meta.id >= 37) {
+		const ang = -Math.PI / 2.0 + (2.0 * Math.PI * (meta.id - 37)) / 24.0;
+		const ca = Math.cos(ang);
+		const sa = Math.sin(ang);
+		const rxEff = 8.24 - 0.55 * Math.pow(ca, 4);
+		const ux5 = rxEff * ca;
+		const uy5 = 8.30 * sa;
+		return {
+			mx: 1000.0 + ux5 * PmCb.WATERFALL_MODEL_SCALE,
+			my: 1000.0 + uy5 * PmCb.WATERFALL_MODEL_SCALE
+		};
+	}
 	const dx0 = (meta.x - 9.0) * (Math.sqrt(3) / 2.0);
 	const dy0 = (meta.y - 9.0);
 	const r = Math.hypot(dx0, dy0);
