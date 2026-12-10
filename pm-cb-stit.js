@@ -2044,10 +2044,11 @@ PmCb.renderPanel = function (forceRebuild) {
 	if (sndBtn) sndBtn.textContent = PmCb.settings.soundEnabled ? '🔊' : '🔇';
 	if (minBtn) minBtn.textContent = PmCb.settings.panelMinimized ? '▢' : '—';
 
+	const isActivePhase = (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'PREP');
 	let dotCls = 'pmcb-dot';
 	if (PmCb.state.phase === 'STOPPED') dotCls += ' err';
-	else if (PmCb.state.armed && PmCb.settings.ignoreLimits && (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN')) dotCls += ' inf';
-	else if (PmCb.state.armed && (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN')) dotCls += ' ok';
+	else if (PmCb.state.armed && PmCb.settings.ignoreLimits && isActivePhase) dotCls += ' inf';
+	else if (PmCb.state.armed && isActivePhase) dotCls += ' ok';
 	else if (PmCb.state.armed) dotCls += ' warn';
 	if (dot) dot.className = dotCls;
 
@@ -2224,7 +2225,7 @@ PmCb.boot = function () {
 	window.addEventListener('pointerup', PmCb.onGlobalPointerUp, { capture: true, passive: true });
 	window.addEventListener('keydown', PmCb.onGlobalKeyDown, { capture: true });
 
-	const hookTimer = setInterval(() => { if (PmCb.attachProxyHooks()) clearInterval(hookTimer); }, 150);
+	const hookTimer = setInterval(() => { if (PmCb.attachProxyHooks()) clearInterval(hookTimer); }, 120);
 	PmCb.attachProxyHooks();
 
 	setInterval(() => {
@@ -2234,7 +2235,7 @@ PmCb.boot = function () {
 			PmCb.evaluateAutopilot();
 			PmCb.renderPanel(false);
 		}
-	}, 250);
+	}, 100);
 };
 
 if (document.readyState === 'loading') {
