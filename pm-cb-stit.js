@@ -719,6 +719,37 @@ PmCb.resolveSectorScreenTarget = function (mapId, provId) {
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
+PmCb.serverClockOffsetSec = PmCb.serverClockOffsetSec || 0;
+
+PmCb.getAccurateNowSec = function () {
+	const baseNow = (typeof PmCb.getGameNowSec === 'function') ? PmCb.getGameNowSec() : (Date.now() / 1000);
+	if (PmCb.serverClockOffsetSec !== 0) {
+		return (Date.now() / 1000) + PmCb.serverClockOffsetSec;
+	}
+	return baseNow;
+};
+
+PmCb.ingestServerTime = function (rawTime) {
+	const t = Number(rawTime);
+	if (!Number.isFinite(t) || t < 1700000000 || t > 2200000000) return;
+	const localSec = Date.now() / 1000;
+	const diff = t - localSec;
+	if (Math.abs(diff) <= 30) {
+		PmCb.serverClockOffsetSec = (PmCb.serverClockOffsetSec === 0)
+			? diff
+			: (PmCb.serverClockOffsetSec * 0.6 + diff * 0.4);
+	}
+};
+
+PmCb.sumConquestProgress = function (arr) {
+	if (!Array.isArray(arr)) return 0;
+	let sum = 0;
+	for (const item of arr) {
+		if (item && typeof item.progress === 'number') sum += item.progress;
+	}
+	return sum;
+};
+
 PmCb.normalizeProvince = function (raw, mapId, existing) {
 	if (!raw || typeof raw !== 'object') return existing || null;
 	const pid = Number(raw.id ?? existing?.id ?? 0) || 0;
@@ -727,15 +758,20 @@ PmCb.normalizeProvince = function (raw, mapId, existing) {
 	const ownerId = ('ownerId' in raw) ? raw.ownerId : prev.ownerId;
 	const isFullDto = raw.__class__ === 'GuildBattlegroundProvince';
 
-	let lockedUntil;
-	if ('lockedUntil' in raw) lockedUntil = raw.lockedUntil;
-	else if (isFullDto) lockedUntil = undefined;
-	else lockedUntil = prev.lockedUntil;
-
 	let conquestProgress;
 	if (Array.isArray(raw.conquestProgress)) conquestProgress = raw.conquestProgress;
 	else if (isFullDto) conquestProgress = [];
 	else conquestProgress = prev.conquestProgress || [];
+
+	const prevSum = PmCb.sumConquestProgress(prev.conquestProgress);
+	const nextSum = PmCb.sumConquestProgress(conquestProgress);
+	const ownerUnchanged = (prev.ownerId === undefined || ownerId === prev.ownerId);
+	const liveFightsLanding = Array.isArray(raw.conquestProgress) && ownerUnchanged && nextSum > prevSum;
+
+	let lockedUntil;
+	if ('lockedUntil' in raw) lockedUntil = raw.lockedUntil;
+	else if (isFullDto || liveFightsLanding) lockedUntil = undefined;
+	else lockedUntil = prev.lockedUntil;
 
 	let gainAttritionChance;
 	if (typeof raw.gainAttritionChance === 'number') gainAttritionChance = raw.gainAttritionChance;
@@ -810,7 +846,7 @@ PmCb.lockAndSkipActiveProvince = function (reasonCode, explicitPid) {
 		: (PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId ?? PmCb.state.lastPreviewProvinceId);
 
 	if (pid !== null && pid !== undefined && PmCb.state.provinces[pid]) {
-		const minLock = PmCb.getGameNowSec() + 45;
+		const minLock = PmCb.getAccurateNowSec() + 45;
 		if ((PmCb.state.provinces[pid].lockedUntil || 0) < minLock) {
 			PmCb.state.provinces[pid].lockedUntil = minLock;
 		}
@@ -852,6 +888,31 @@ PmCb.isRecentlyClosedPid = function (pid) {
 		pid !== PmCb.state.activeTargetId;
 };
 
+PmCb.collectSignalCollection = function (col, outMap, nextProvs, ownPid) {
+	if (!col) return;
+	if (Array.isArray(col)) {
+		for (const sig of col) {
+			if (!sig || typeof sig !== 'object') continue;
+			const spid = Number(sig.provinceId ?? sig.province?.id ?? sig.id ?? 0) || 0;
+			const rawVal = sig.signal ?? sig.type ?? '';
+			const sType = typeof rawVal === 'string' ? rawVal.toLowerCase().trim() : '';
+			if ((sType === 'focus' || sType === 'ignore') && nextProvs[spid]?.ownerId !== ownPid) {
+				outMap[spid] = sType;
+			}
+		}
+	} else if (typeof col === 'object') {
+		for (const [k, val] of Object.entries(col)) {
+			const spid = Number(val?.provinceId ?? k ?? 0);
+			if (!Number.isFinite(spid)) continue;
+			const rawVal = (typeof val === 'string') ? val : (val?.signal ?? val?.type ?? '');
+			const sType = typeof rawVal === 'string' ? rawVal.toLowerCase().trim() : '';
+			if ((sType === 'focus' || sType === 'ignore') && nextProvs[spid]?.ownerId !== ownPid) {
+				outMap[spid] = sType;
+			}
+		}
+	}
+};
+
 PmCb.ingestBattleground = function (bg) {
 	if (!bg || !bg.map) return;
 	const mapId = bg.map.id || PmCb.state.mapId;
@@ -859,7 +920,7 @@ PmCb.ingestBattleground = function (bg) {
 	PmCb.state.activeMap = 'gg';
 
 	const fh = (typeof FH !== 'undefined') ? FH : window.FH;
-	let ownPid = bg.currentParticipantId;
+	let ownPid = bg.currentParticipantId ?? bg.currentParticipant?.participantId;
 	if (ownPid === undefined && Array.isArray(bg.battlegroundParticipants)) {
 		const ownIdx = bg.battlegroundParticipants.findIndex((p) => p && p.clan && fh?.Guild?.ID !== undefined && p.clan.id === fh.Guild.ID);
 		if (ownIdx >= 0) ownPid = bg.battlegroundParticipants[ownIdx].participantId ?? ownIdx;
@@ -878,26 +939,23 @@ PmCb.ingestBattleground = function (bg) {
 	PmCb.state.provinces = nextProvs;
 
 	const nextSignals = {};
+	PmCb.collectSignalCollection(bg.signals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
+	PmCb.collectSignalCollection(bg.provinceSignals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
+	PmCb.collectSignalCollection(bg.currentParticipant?.signals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
+	PmCb.collectSignalCollection(bg.playerParticipant?.signals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
+
 	if (Array.isArray(bg.battlegroundParticipants)) {
 		const ownPart = bg.battlegroundParticipants.find((p, idx) => p && (p.participantId ?? idx) === PmCb.state.ownParticipantId);
-		if (ownPart && Array.isArray(ownPart.signals)) {
-			for (const sig of ownPart.signals) {
-				if (!sig) continue;
-				const spid = Number(sig.provinceId ?? 0) || 0;
-				const sType = typeof sig.signal === 'string' ? sig.signal.toLowerCase() : '';
-				if ((sType === 'focus' || sType === 'ignore') && nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) {
-					nextSignals[spid] = sType;
-				}
-			}
-		}
+		if (ownPart) PmCb.collectSignalCollection(ownPart.signals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
 	}
 	for (let i = 0; i < rawProvs.length; i++) {
 		const rp = rawProvs[i];
-		const sType = (rp && typeof rp.signal === 'string') ? rp.signal.toLowerCase() : '';
-		if (sType === 'focus' || sType === 'ignore') {
-			const spid = (rp.id !== undefined) ? (Number(rp.id) || 0) : i;
-			if (nextProvs[spid]?.ownerId !== PmCb.state.ownParticipantId) nextSignals[spid] = sType;
-		}
+		if (!rp) continue;
+		const spid = (rp.id !== undefined) ? (Number(rp.id) || 0) : i;
+		if (nextProvs[spid]?.ownerId === PmCb.state.ownParticipantId) continue;
+		const rawVal = rp.signal ?? rp.provinceSignal ?? (rp.ignored ? 'ignore' : (rp.focused ? 'focus' : ''));
+		const sType = typeof rawVal === 'string' ? rawVal.toLowerCase().trim() : '';
+		if (sType === 'focus' || sType === 'ignore') nextSignals[spid] = sType;
 	}
 	PmCb.state.signals = nextSignals;
 
@@ -905,6 +963,7 @@ PmCb.ingestBattleground = function (bg) {
 	else if (bg.currentPlayerParticipant) PmCb.ingestPlayerParticipant(bg.currentPlayerParticipant);
 
 	if (PmCb.state.phase !== 'STOPPED' && !PmCb.state.userPaused) PmCb.state.armed = true;
+	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
@@ -945,8 +1004,9 @@ PmCb.ingestProvincesArray = function (arr) {
 		PmCb.state.provinces[pid] = updated;
 		if (updated.ownerId !== undefined && updated.ownerId === PmCb.state.ownParticipantId) {
 			delete PmCb.state.signals[pid];
-		} else if ('signal' in item) {
-			const sType = typeof item.signal === 'string' ? item.signal.toLowerCase().trim() : '';
+		} else if ('signal' in item || 'ignored' in item || 'focused' in item) {
+			const rawVal = item.signal ?? (item.ignored ? 'ignore' : (item.focused ? 'focus' : ''));
+			const sType = typeof rawVal === 'string' ? rawVal.toLowerCase().trim() : '';
 			if (sType === 'focus' || sType === 'ignore') PmCb.state.signals[pid] = sType;
 			else delete PmCb.state.signals[pid];
 		}
@@ -1123,6 +1183,18 @@ PmCb.attachProxyHooks = function () {
 		if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
 	});
 
+	fh.proxy.addHandler('TimeService', 'all', (data) => {
+		const rd = data && data.responseData;
+		if (typeof rd === 'number') PmCb.ingestServerTime(rd);
+		else if (rd && typeof rd.time === 'number') PmCb.ingestServerTime(rd.time);
+	});
+
+	fh.proxy.addWsHandler('TimeService', 'all', (data) => {
+		const rd = data && data.responseData;
+		if (typeof rd === 'number') PmCb.ingestServerTime(rd);
+		else if (rd && typeof rd.time === 'number') PmCb.ingestServerTime(rd.time);
+	});
+
 	fh.proxy.addHandler('GuildBattlegroundService', 'all', (data) => {
 		if (!data) return;
 		const mth = data.requestMethod;
@@ -1269,12 +1341,16 @@ PmCb.attachProxyHooks = function () {
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.UNLOCK_GRACE_MS = 0;
-PmCb.PREP_LEAD_SEC = 4;
-PmCb.CLOSE_COOLDOWN_MS = 160;
+PmCb.UNLOCK_EARLY_MS = 220;
+PmCb.PREP_LEAD_SEC = 6.5;
+PmCb.CLOSE_COOLDOWN_MS = 140;
 PmCb.LOSS_COOLDOWN_MS = 650;
 PmCb.FIGHT_IDLE_RESET_MS = 9500;
 PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
+
+PmCb.nowSecForAutopilot = function () {
+	return (typeof PmCb.getAccurateNowSec === 'function') ? PmCb.getAccurateNowSec() : PmCb.getGameNowSec();
+};
 
 PmCb.isAdjacentToOwn = function (provId) {
 	const ownId = PmCb.state.ownParticipantId;
@@ -1334,9 +1410,9 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 		return { ok: false, code: `REZERVA_${prog.progress}_${prog.maxProgress}`, unlocked: true };
 	}
 
-	const now = nowSec || PmCb.getGameNowSec();
-	const effectiveNow = now - (PmCb.UNLOCK_GRACE_MS / 1000);
-	const unlocked = !prov.lockedUntil || prov.lockedUntil <= effectiveNow;
+	const now = nowSec || PmCb.nowSecForAutopilot();
+	const earlySec = (PmCb.UNLOCK_EARLY_MS || 0) / 1000;
+	const unlocked = !prov.lockedUntil || prov.lockedUntil <= (now + earlySec);
 
 	if (!unlocked) {
 		return { ok: false, code: 'ZAMCENO', unlocked: false, remainingSec: Math.max(0, prov.lockedUntil - now), prov, prog };
@@ -1350,7 +1426,8 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 };
 
 PmCb.getWatchedTargets = function () {
-	const now = PmCb.getGameNowSec();
+	const now = PmCb.nowSecForAutopilot();
+	const earlySec = (PmCb.UNLOCK_EARLY_MS || 0) / 1000;
 	const ownId = PmCb.state.ownParticipantId;
 	const items = [];
 
@@ -1361,7 +1438,7 @@ PmCb.getWatchedTargets = function () {
 
 		const adj = PmCb.isAdjacentToOwn(prov.id);
 		const remSec = prov.lockedUntil ? Math.max(0, prov.lockedUntil - now) : 0;
-		const unlocked = remSec <= 0;
+		const unlocked = !prov.lockedUntil || prov.lockedUntil <= (now + earlySec);
 		const penOk = PmCb.settings.ignoreLimits || prov.gainAttritionChance <= PmCb.settings.maxPenalty;
 		const isManual = PmCb.state.manualProvinceId === prov.id;
 
@@ -1418,8 +1495,17 @@ PmCb.triggerCloseAndNext = function (reason) {
 	PmCb.playTone('next');
 
 	const hasCalib = Boolean(PmCb.getMapCalibration(PmCb.state.mapId));
-	const readyNext = hasCalib ? PmCb.getWatchedTargets().find((t) => t.eligibleNow) : null;
-	if (readyNext) {
+	const watched = hasCalib ? PmCb.getWatchedTargets() : [];
+	const immediateNext = watched.find((t) =>
+		t.eligibleNow ||
+		(!t.unlocked &&
+			t.adjacent &&
+			(t.isFocus || PmCb.settings.fightUnmarked) &&
+			(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
+			t.remainingSec > 0 &&
+			t.remainingSec <= PmCb.PREP_LEAD_SEC)
+	);
+	if (immediateNext) {
 		PmCb.state.phase = 'SCANNING';
 		PmCb.state.nextCooldownUntil = 0;
 		PmCb.evaluateAutopilot();
@@ -1576,7 +1662,7 @@ PmCb.evaluateAutopilot = function () {
 	}
 
 	const nowMs = Date.now();
-	const nowSec = PmCb.getGameNowSec();
+	const nowSec = PmCb.nowSecForAutopilot();
 
 	if (PmCb.state.phase === 'CLOSING') {
 		if (nowMs < PmCb.state.nextCooldownUntil) return;
@@ -1700,7 +1786,7 @@ PmCb.evaluateAutopilot = function () {
 			PmCb.state.lastAutoActionAt = nowMs;
 			PmCb.state.currentCameraStop = prepPos.stopCode;
 			const pIcon = prepCandidate.isFocus ? '🎯 ' : '⚔️ ';
-			PmCb.state.statusText = `⚡ Příprava na ${pIcon}${prepCandidate.short} (${Math.ceil(prepCandidate.remainingSec)}s → doraz ${prepPos.stopCode})`;
+			PmCb.state.statusText = `⚡ Příprava na ${pIcon}${prepCandidate.short} (${prepCandidate.remainingSec.toFixed(1)}s → doraz ${prepPos.stopCode})`;
 			if (isNewPrep) PmCb.playTone('calib');
 			PmCb.setTitleCommand(`PREP:${prepCandidate.id}:${prepPos.stopCode}:${prepPos.screenX}:${prepPos.screenY}`);
 			return;
