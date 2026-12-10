@@ -4,9 +4,9 @@
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.UNLOCK_GRACE_MS = 0;
-PmCb.PREP_LEAD_SEC = 2.5;
-PmCb.CLOSE_COOLDOWN_MS = 1850;
-PmCb.LOSS_COOLDOWN_MS = 2200;
+PmCb.PREP_LEAD_SEC = 4;
+PmCb.CLOSE_COOLDOWN_MS = 160;
+PmCb.LOSS_COOLDOWN_MS = 650;
 PmCb.FIGHT_IDLE_RESET_MS = 9500;
 PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
 
@@ -139,16 +139,32 @@ PmCb.getWatchedTargets = function () {
 };
 
 PmCb.triggerCloseAndNext = function (reason) {
-	PmCb.state.phase = 'CLOSING';
+	const closedPid = PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId;
+	if (closedPid !== null && closedPid !== undefined) {
+		PmCb.state.lastClosedPid = closedPid;
+		PmCb.state.lastClosedAt = Date.now();
+	}
 	PmCb.state.activeTargetId = null;
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.manualProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
 	PmCb.state.lastAutoActionAt = Date.now();
+	PmCb.playTone('next');
+
+	const hasCalib = Boolean(PmCb.getMapCalibration(PmCb.state.mapId));
+	const readyNext = hasCalib ? PmCb.getWatchedTargets().find((t) => t.eligibleNow) : null;
+	if (readyNext) {
+		PmCb.state.phase = 'SCANNING';
+		PmCb.state.nextCooldownUntil = 0;
+		PmCb.evaluateAutopilot();
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+		return;
+	}
+
+	PmCb.state.phase = 'CLOSING';
 	PmCb.state.nextCooldownUntil = Date.now() + PmCb.CLOSE_COOLDOWN_MS;
 	const modeNote = PmCb.settings.fightUnmarked ? 'další terč / otevřený sektor' : 'další terč 🎯';
 	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okna a hledám ${modeNote}`;
-	PmCb.playTone('next');
 	PmCb.setTitleCommand(`NEXT:${reason}`);
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 };
@@ -360,7 +376,7 @@ PmCb.evaluateAutopilot = function () {
 
 	if (PmCb.state.phase === 'OPEN' && PmCb.state.activeTargetId !== null) {
 		const openChk = PmCb.checkProvinceEligibility(PmCb.state.activeTargetId, nowSec, { allowWithoutFocus: PmCb.settings.fightUnmarked });
-		if (!openChk.ok && (nowMs - (PmCb.state.openStartedAt || 0)) > 300) {
+		if (!openChk.ok && (nowMs - (PmCb.state.openStartedAt || 0)) > 150) {
 			PmCb.triggerCloseAndNext(openChk.code);
 			return;
 		}
@@ -418,7 +434,7 @@ PmCb.evaluateAutopilot = function () {
 			PmCb.state.lastAutoActionAt = nowMs;
 			PmCb.state.currentCameraStop = prepPos.stopCode;
 			const pIcon = prepCandidate.isFocus ? '🎯 ' : '⚔️ ';
-			PmCb.state.statusText = `⚡ Příprava na ${pIcon}${prepCandidate.short} (${prepCandidate.remainingSec.toFixed(1)}s → doraz ${prepPos.stopCode})`;
+			PmCb.state.statusText = `⚡ Příprava na ${pIcon}${prepCandidate.short} (${Math.ceil(prepCandidate.remainingSec)}s → doraz ${prepPos.stopCode})`;
 			if (isNewPrep) PmCb.playTone('calib');
 			PmCb.setTitleCommand(`PREP:${prepCandidate.id}:${prepPos.stopCode}:${prepPos.screenX}:${prepPos.screenY}`);
 			return;

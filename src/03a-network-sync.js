@@ -31,10 +31,10 @@ PmCb.normalizeProvince = function (raw, mapId, existing) {
 		id: pid,
 		short: meta ? meta.short : (raw.title || ('S' + pid)),
 		name: meta ? meta.name : (raw.name || raw.title || ('Sektor ' + pid)),
-		ownerId: ownerId,
-		lockedUntil: lockedUntil,
-		gainAttritionChance: gainAttritionChance,
-		conquestProgress: conquestProgress,
+		ownerId,
+		lockedUntil,
+		gainAttritionChance,
+		conquestProgress,
 		isSpawnSpot: Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot),
 		totalBuildingSlots: raw.totalBuildingSlots ?? prev.totalBuildingSlots ?? 0,
 		usedBuildingSlots: raw.usedBuildingSlots ?? prev.usedBuildingSlots ?? 0
@@ -107,6 +107,33 @@ PmCb.isRpcErrorPayload = function (rd) {
 	if (rd.__class__ === 'Error' || rd.__class__ === 'Exception') return true;
 	if (typeof rd.error_code === 'number' && rd.error_code !== 0) return true;
 	return Boolean(rd.error || rd.exception);
+};
+
+PmCb.reactIfActiveSignalBlocked = function () {
+	if (!PmCb.state.armed) return;
+	const activePid = PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId;
+	if (activePid === null || activePid === undefined) return;
+
+	const isManual = (PmCb.state.manualProvinceId === activePid);
+	const chk = PmCb.checkProvinceEligibility(activePid, null, { allowWithoutFocus: isManual || PmCb.settings.fightUnmarked });
+	if (!chk.ok) {
+		if (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN') {
+			PmCb.triggerCloseAndNext(chk.code);
+		} else if (PmCb.state.phase === 'PREP') {
+			PmCb.state.activeTargetId = null;
+			PmCb.state.phase = 'SCANNING';
+		}
+	}
+};
+
+PmCb.isRecentlyClosedPid = function (pid) {
+	return pid !== null &&
+		pid !== undefined &&
+		PmCb.state.lastClosedPid !== undefined &&
+		PmCb.state.lastClosedPid !== null &&
+		pid === PmCb.state.lastClosedPid &&
+		(Date.now() - (PmCb.state.lastClosedAt || 0)) < 3200 &&
+		pid !== PmCb.state.activeTargetId;
 };
 
 PmCb.ingestBattleground = function (bg) {
@@ -202,8 +229,13 @@ PmCb.ingestProvincesArray = function (arr) {
 		PmCb.state.provinces[pid] = updated;
 		if (updated.ownerId !== undefined && updated.ownerId === PmCb.state.ownParticipantId) {
 			delete PmCb.state.signals[pid];
+		} else if ('signal' in item) {
+			const sType = typeof item.signal === 'string' ? item.signal.toLowerCase().trim() : '';
+			if (sType === 'focus' || sType === 'ignore') PmCb.state.signals[pid] = sType;
+			else delete PmCb.state.signals[pid];
 		}
 	}
+	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 };
@@ -234,27 +266,24 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 	} else {
 		delete PmCb.state.signals[pid];
 	}
-
-	if (PmCb.state.armed && PmCb.settings.respectIgnore && PmCb.state.signals[pid] === 'ignore') {
-		const hitActive = (PmCb.state.activeTargetId === pid || PmCb.state.engagedProvinceId === pid || PmCb.state.manualProvinceId === pid);
-		if (hitActive && (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN')) {
-			PmCb.triggerCloseAndNext('STOP_ZNACKA');
-		} else if (hitActive && PmCb.state.phase === 'PREP') {
-			PmCb.state.activeTargetId = null;
-			PmCb.state.phase = 'SCANNING';
-		}
-	}
 };
 
 PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 	if (sigData === undefined || sigData === null) return;
-	const mLow = String(methodHint || '').toLowerCase();
 	if (Array.isArray(sigData)) {
-		if (mLow === 'getsignals' || mLow === 'setsignals') PmCb.state.signals = {};
+		PmCb.state.signals = {};
 		for (const item of sigData) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
 	} else if (typeof sigData === 'object') {
-		PmCb.applyOneSignalDto(sigData, methodHint || 'updateSignal');
+		if (Array.isArray(sigData.signals)) {
+			if (sigData.participantId === undefined || PmCb.state.ownParticipantId === null || sigData.participantId === PmCb.state.ownParticipantId) {
+				PmCb.state.signals = {};
+				for (const item of sigData.signals) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
+			}
+		} else {
+			PmCb.applyOneSignalDto(sigData, methodHint || 'updateSignal');
+		}
 	}
+	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 };
@@ -276,6 +305,8 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 		if (PmCb.state.activeMap === 'gg') PmCb.lockAndSkipActiveProvince('SEKTOR_ZAMCEN', previewPid);
 		return;
 	}
+	if (PmCb.isRecentlyClosedPid(previewPid)) return;
+
 	if (PmCb.state.activeMap === 'gg') {
 		PmCb.state.lastPreviewProvinceId = previewPid;
 		PmCb.state.lastPreviewAt = Date.now();
@@ -320,7 +351,7 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 	}
 
 	if (PmCb.state.phase !== 'CLOSING') {
-		if ((Date.now() - (PmCb.state.lastAutoActionAt || 0)) < 2400) return;
+		if ((Date.now() - (PmCb.state.lastAutoActionAt || 0)) < 1800) return;
 
 		if (previewPid !== null) {
 			const chkManual = PmCb.checkProvinceEligibility(previewPid, null, { allowWithoutFocus: true });
@@ -416,7 +447,7 @@ PmCb.attachProxyHooks = function () {
 	fh.proxy.addHandler('GuildBattlegroundSignalsService', 'all', (data, postData) => {
 		const mth = data && data.requestMethod;
 		if (data && data.responseData !== undefined && typeof data.responseData === 'object' && data.responseData !== null) {
-			if ('signal' in data.responseData || 'provinceId' in data.responseData || Array.isArray(data.responseData)) {
+			if ('signal' in data.responseData || 'provinceId' in data.responseData || Array.isArray(data.responseData) || Array.isArray(data.responseData.signals)) {
 				PmCb.ingestSignalUpdate(data.responseData, mth);
 				return;
 			}
@@ -448,12 +479,14 @@ PmCb.attachProxyHooks = function () {
 		if (mth === 'startByBattleType') {
 			const foughtPid = PmCb.extractBattlegroundProvinceId(data, postData);
 			if (PmCb.isRpcErrorPayload(rd)) {
+				if (PmCb.isRecentlyClosedPid(foughtPid)) return;
 				if (PmCb.state.activeMap === 'gg') PmCb.lockAndSkipActiveProvince('SEKTOR_ZAVREN', foughtPid);
 				return;
 			}
 			if (rd.battleType?.type === 'battleground' || foughtPid !== null || PmCb.state.activeMap === 'gg') {
 				PmCb.state.sessionFights += 1;
 				PmCb.state.lastBattleAt = Date.now();
+				if (PmCb.isRecentlyClosedPid(foughtPid)) return;
 
 				if (rd.isAutoBattle === false || rd.state?.winnerBit === 2) {
 					PmCb.state.sessionLosses += 1;
