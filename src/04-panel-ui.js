@@ -7,6 +7,15 @@ PmCb.fineTuneTargetId = null;
 PmCb.lastPointerInPanel = false;
 PmCb._ctrlClickStart = null;
 
+PmCb.CALIB_STEPS_META = {
+	1: { title: 'Krok 1/6 — Horní-levý doraz (LT, bod 1)', hint: 'AHK srovná mapu na horní-levý doraz (LT). Najeď na 1. sektor vlevo nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	2: { title: 'Krok 2/6 — Horní-levý doraz (LT, bod 2)', hint: 'Nech mapu v horním-levém dorazu (LT)! Najeď na 2. sektor blíže středu nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	3: { title: 'Krok 3/6 — Horní-pravý doraz (RT)', hint: 'AHK přetáhne mapu na horní-pravý doraz (RT). Najeď na sektor vpravo nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	4: { title: 'Krok 4/6 — Dolní-pravý doraz (RB, bod 1)', hint: 'AHK přetáhne mapu na dolní-pravý doraz (RB). Najeď na 1. sektor vpravo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	5: { title: 'Krok 5/6 — Dolní-pravý doraz (RB, bod 2)', hint: 'Nech mapu v dolním-pravém dorazu (RB)! Najeď na 2. sektor blíže spodnímu středu a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	6: { title: 'Krok 6/6 — Dolní-levý doraz (LB)', hint: 'AHK přetáhne mapu na dolní-levý doraz (LB). Najeď na sektor vlevo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' }
+};
+
 PmCb.buildSectorOptionsHtml = function (mapId, selectedId) {
 	const list = PmCb.getMapMeta(mapId) || [];
 	return list.map((s) => `<option value="${s.id}"${s.id === Number(selectedId) ? ' selected' : ''}>${s.short} (${s.name.split(': ')[1] || s.name})</option>`).join('');
@@ -15,14 +24,15 @@ PmCb.buildSectorOptionsHtml = function (mapId, selectedId) {
 PmCb.startCalibWizard = function () {
 	const mapId = PmCb.state.mapId;
 	if (!mapId) return;
-	const defs = (mapId === 'waterfall_archipelago') ? { p1Id: 34, p2Id: 20, p3Id: 26 } : PmCb.getDefaultCalibSectors(mapId);
+	const defs = PmCb.getDefaultCalibSectors(mapId);
 	PmCb.fineTuneTargetId = null;
 	PmCb._ctrlClickStart = null;
 	PmCb.state.armed = false;
 	PmCb.state.calibWizard = {
 		active: true, step: 1, mapId: mapId,
 		p1Id: defs.p1Id, p2Id: defs.p2Id, p3Id: defs.p3Id,
-		pt1: null, pt2: null, pt3: null
+		p4Id: defs.p4Id, p5Id: defs.p5Id, p6Id: defs.p6Id,
+		pt1: null, pt2: null, pt3: null, pt4: null, pt5: null, pt6: null
 	};
 	PmCb.setTitleCommand('CALIB:1:LT');
 	PmCb.renderPanel(true);
@@ -103,7 +113,7 @@ PmCb.triggerSectorTestMove = function (provId) {
 PmCb.startFineTuneSector = function (provId) {
 	const mapId = PmCb.state.mapId;
 	if (!mapId || !PmCb.getMapCalibration(mapId)) {
-		PmCb.state.statusText = 'Nejprve nakalibruj mapu (3 body), pak lze doladit sektor.';
+		PmCb.state.statusText = 'Nejprve nakalibruj mapu (6 bodů), pak lze doladit sektor.';
 		PmCb.renderPanel();
 		return;
 	}
@@ -144,17 +154,34 @@ PmCb.recordCalibrationOrTunePoint = function (pt) {
 	const cleanPt = { x: Math.round(pt.x), y: Math.round(pt.y) };
 	PmCb.playTone('calib');
 
-	if (wiz.step === 1) {
-		wiz.pt1 = cleanPt; wiz.step = 2;
-		PmCb.setTitleCommand('CALIB:2:ESC');
+	const nextCmdByStep = {
+		1: 'CALIB:2:ESC',
+		2: 'CALIB:3:RT',
+		3: 'CALIB:4:RB',
+		4: 'CALIB:5:ESC',
+		5: 'CALIB:6:LB'
+	};
+
+	if (wiz.step >= 1 && wiz.step <= 5) {
+		wiz['pt' + wiz.step] = cleanPt;
+		const nextCmd = nextCmdByStep[wiz.step];
+		wiz.step += 1;
+		PmCb.setTitleCommand(nextCmd);
 		PmCb.renderPanel(true);
-	} else if (wiz.step === 2) {
-		wiz.pt2 = cleanPt; wiz.step = 3;
-		PmCb.setTitleCommand('CALIB:3:RB');
-		PmCb.renderPanel(true);
-	} else if (wiz.step === 3) {
-		wiz.pt3 = cleanPt;
-		const res = PmCb.computeCalibrationFrom3Points(wiz.mapId, wiz.p1Id, wiz.pt1, wiz.p2Id, wiz.pt2, wiz.p3Id, wiz.pt3);
+		return;
+	}
+
+	if (wiz.step === 6) {
+		wiz.pt6 = cleanPt;
+		const res = PmCb.computeCalibrationFrom6Points(
+			wiz.mapId,
+			wiz.p1Id, wiz.pt1,
+			wiz.p2Id, wiz.pt2,
+			wiz.p3Id, wiz.pt3,
+			wiz.p4Id, wiz.pt4,
+			wiz.p5Id, wiz.pt5,
+			wiz.p6Id, wiz.pt6
+		);
 		if (!res.ok) {
 			PmCb.state.statusText = '❌ ' + res.error;
 			wiz.step = 1;
@@ -165,7 +192,7 @@ PmCb.recordCalibrationOrTunePoint = function (pt) {
 		wiz.active = false;
 		PmCb.playTone('start');
 		PmCb.setTitleCommand('CALIB:DONE');
-		PmCb.state.statusText = `✅ Kalibrace uložena pro ${PmCb.MAP_LABELS[wiz.mapId] || wiz.mapId}`;
+		PmCb.state.statusText = `✅ 6bodová kalibrace uložena pro ${PmCb.MAP_LABELS[wiz.mapId] || wiz.mapId}`;
 		setTimeout(() => {
 			if (!PmCb.state.userPaused) PmCb.state.armed = true;
 			PmCb.evaluateAutopilot(); PmCb.renderPanel(true);
@@ -333,7 +360,8 @@ PmCb.renderPanel = function (forceRebuild) {
 	const allOpen = PmCb.settings.fightUnmarked;
 
 	const structSig = JSON.stringify({
-		w: wiz.active ? wiz.step : 0, p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id,
+		w: wiz.active ? wiz.step : 0,
+		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, ft: PmCb.fineTuneTargetId,
 		unl: unl, ao: allOpen, tr: PmCb.state.activeTrial,
@@ -360,25 +388,24 @@ PmCb.renderPanel = function (forceRebuild) {
 	PmCb.lastStructSig = structSig;
 
 	if (wiz.active) {
-		const stepInfo = wiz.step === 1
-			? { title: 'Krok 1/3 — Horní-levý doraz (LT)', selId: 'pmcb-cal-s1', cur: wiz.p1Id, hint: 'Nech AHK (F8) nebo myší dotáhni mapu na horní-levý doraz. Najeď na štítek sektoru a stiskni MEZERNÍK (nebo Ctrl + klik):' }
-			: wiz.step === 2
-			? { title: 'Krok 2/3 — Druhý bod v téže poloze (LT)', selId: 'pmcb-cal-s2', cur: wiz.p2Id, hint: 'Nech mapu v horním-levém dorazu! Najeď na štítek druhého sektoru a stiskni MEZERNÍK (nebo Ctrl + klik):' }
-			: { title: 'Krok 3/3 — Dolní-pravý doraz (RB)', selId: 'pmcb-cal-s3', cur: wiz.p3Id, hint: 'AHK přetáhne mapu na dolní-pravý doraz (nebo ji dotáhni myší). Najeď na třetí sektor a stiskni MEZERNÍK (nebo Ctrl + klik):' };
+		const stepNum = Math.max(1, Math.min(6, Number(wiz.step) || 1));
+		const metaStep = PmCb.CALIB_STEPS_META[stepNum] || PmCb.CALIB_STEPS_META[1];
+		const propKey = 'p' + stepNum + 'Id';
+		const selId = 'pmcb-cal-s' + stepNum;
+		const curSectorId = wiz[propKey];
 
 		body.innerHTML = `
 			<div class="pmcb-card">
-				<div class="pmcb-status">${stepInfo.title}</div>
-				<div class="pmcb-sub">${stepInfo.hint}</div>
-				<select class="pmcb-select" id="${stepInfo.selId}">${PmCb.buildSectorOptionsHtml(mapId, stepInfo.cur)}</select>
+				<div class="pmcb-status">${metaStep.title}</div>
+				<div class="pmcb-sub">${metaStep.hint}</div>
+				<select class="pmcb-select" id="${selId}">${PmCb.buildSectorOptionsHtml(mapId, curSectorId)}</select>
 			</div>
 			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-cal-cancel">✖ Zrušit kalibraci</button>
 			<div class="pmcb-foot">${PmCb.COPYRIGHT}</div>`;
-		const sel = document.getElementById(stepInfo.selId);
+		const sel = document.getElementById(selId);
 		if (sel) {
 			sel.onchange = () => {
-				const v = Number(sel.value) || 0;
-				if (wiz.step === 1) wiz.p1Id = v; else if (wiz.step === 2) wiz.p2Id = v; else wiz.p3Id = v;
+				wiz[propKey] = Number(sel.value) || 0;
 				sel.blur();
 			};
 		}
@@ -438,7 +465,7 @@ PmCb.renderPanel = function (forceRebuild) {
 		<div class="pmcb-targets">${targetsHtml}</div>
 		<div class="pmcb-row">
 			<button class="pmcb-btn ${PmCb.state.armed ? 'pmcb-btn-arm armed' : 'pmcb-btn-arm'}" id="pmcb-btn-toggle" style="flex:1">${PmCb.state.armed ? '⏸ Pozastavit hlídače' : '▶ Zapnout hlídače (pro F9)'}</button>
-			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-btn-calib" title="3bodová kalibrace aktuální mapy">🎯 Kalibrovat</button>
+			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-btn-calib" title="6bodová kalibrace aktuální mapy přes všechny 4 rohy">🎯 Kalibrovat</button>
 		</div>
 		<div class="pmcb-foot">${PmCb.COPYRIGHT}</div>`;
 
