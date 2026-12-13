@@ -413,6 +413,17 @@ PmCb.getAttBadgeProps = function () {
 	return { text: `Oslabení: ${attTxt} / ${PmCb.settings.maxAttrition}`, cls: 'pmcb-badge ' + (isOver ? 'err' : 'ok') };
 };
 
+PmCb.getSeasonBadgeProps = function () {
+	const info = PmCb.state.seasonTiming || ((typeof PmCb.getSeasonTimingInfo === 'function') ? PmCb.getSeasonTimingInfo() : null);
+	if (!info || !info.remainingSec) return { text: '', cls: 'pmcb-badge' };
+	const txt = (typeof PmCb.formatSeasonRemaining === 'function') ? PmCb.formatSeasonRemaining(info.remainingSec) : '';
+	if (!txt) return { text: '', cls: 'pmcb-badge' };
+	return {
+		text: `🏁 ${txt}`,
+		cls: 'pmcb-badge ' + (info.inLast12h ? 'warn' : 'ok')
+	};
+};
+
 PmCb.renderPanel = function (forceRebuild) {
 	if (PmCb.state.activeMap !== 'gg') return;
 	const panel = PmCb.ensurePanelDom();
@@ -453,13 +464,16 @@ PmCb.renderPanel = function (forceRebuild) {
 	const unl = PmCb.settings.ignoreLimits;
 	const allOpen = PmCb.settings.fightUnmarked;
 	const autoCamps = Boolean(PmCb.settings.autoBuildCamps);
+	const seasonInfo = PmCb.state.seasonTiming || ((typeof PmCb.getSeasonTimingInfo === 'function') ? PmCb.getSeasonTimingInfo() : null);
+	const inLast12h = Boolean(PmCb.state.campCutoffActive || (seasonInfo && seasonInfo.inLast12h));
+	const sb = PmCb.getSeasonBadgeProps();
 
 	const structSig = JSON.stringify({
 		w: wiz.active ? wiz.step : 0,
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, ac: autoCamps, tr: PmCb.state.activeTrial,
+		unl: unl, ao: allOpen, ac: autoCamps, l12: inLast12h, hasSb: Boolean(sb.text), tr: PmCb.state.activeTrial,
 		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
@@ -473,6 +487,8 @@ PmCb.renderPanel = function (forceRebuild) {
 		if (stEl) stEl.textContent = PmCb.state.statusText;
 		const attEl = document.getElementById('pmcb-att-badge');
 		if (attEl) { const bp = PmCb.getAttBadgeProps(); attEl.textContent = bp.text; attEl.className = bp.cls; }
+		const sbEl = document.getElementById('pmcb-season-badge');
+		if (sbEl && sb.text) { sbEl.textContent = sb.text; sbEl.className = sb.cls; }
 		const fEl = document.getElementById('pmcb-fights-cnt');
 		if (fEl) fEl.textContent = fightsLabel;
 		for (const t of targets) {
@@ -533,6 +549,12 @@ PmCb.renderPanel = function (forceRebuild) {
 		}).join('');
 
 	const campStyle = autoCamps ? 'border-color:#f59e0b;color:#fde68a;background:rgba(217,119,6,0.22);' : '';
+	const campBtnText = autoCamps
+		? (inLast12h ? '🏰 Oblehy: POLNÍ TÁBOR ZAP (vynuceno < 12h)' : '🏰 Oblehy: POLNÍ TÁBOR ZAP (max 2 pole)')
+		: (inLast12h ? '🏰 Oblehy: VYPNUTO (konec CB < 12h)' : '🏰 Oblehy: VYPNUTO (nestaví budovy)');
+	const seasonBadgeHtml = sb.text
+		? `<span class="${sb.cls}" id="pmcb-season-badge" title="Zbývající čas do konce aktuálního 11denního kola CB (12h před koncem se oblehy samy vypnou)" style="margin-right:4px;">${sb.text}</span>`
+		: '';
 
 	body.innerHTML = `
 		<div class="pmcb-row">
@@ -542,7 +564,7 @@ PmCb.renderPanel = function (forceRebuild) {
 		<div class="pmcb-row">
 			<span class="pmcb-sub"><b>${mapName}</b></span>
 			<span>
-				<span class="pmcb-badge ${calCls}">${hasCalib ? 'Kalibrace OK' : 'Chybí kal.'}</span>
+				${seasonBadgeHtml}<span class="pmcb-badge ${calCls}">${hasCalib ? 'Kal. OK' : 'Chybí kal.'}</span>
 				<button class="pmcb-icon-btn" id="pmcb-btn-cal-copy" title="Zkopírovat kalibraci pro jiný svět">📋</button>
 				<button class="pmcb-icon-btn" id="pmcb-btn-cal-paste" title="Vložit kalibraci ze Světa H">📥</button>
 			</span>
@@ -554,8 +576,8 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
 		</button>
-		<button class="pmcb-btn pmcb-btn-mode${autoCamps ? ' active' : ''}" id="pmcb-btn-camps" style="${campStyle}" title="Ve volném čase i po dosažení limitu oslabení zkontroluje vlastní sektory a dostaví Polní tábor (-40 %) max. do 2 polí bez diamantů">
-			${autoCamps ? '🏰 Oblehy: POLNÍ TÁBOR ZAP (max 2 pole)' : '🏰 Oblehy: VYPNUTO (nestaví budovy)'}
+		<button class="pmcb-btn pmcb-btn-mode${autoCamps ? ' active' : ''}" id="pmcb-btn-camps" style="${campStyle}" title="Ve volném čase i po dosažení limitu oslabení dostaví Polní tábor (-40 %) max. do 2 polí bez diamantů; 12h před koncem CB se automaticky vypne">
+			${campBtnText}
 		</button>
 		<div class="pmcb-card">
 			<div class="pmcb-row${dimCls}"><span>Max. postih sektoru (%):</span><input type="number" class="pmcb-input" id="pmcb-in-pen" min="0" max="100" step="5" value="${PmCb.settings.maxPenalty}"></div>

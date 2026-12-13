@@ -26,6 +26,40 @@ PmCb.isOverAttritionLimit = function () {
 		PmCb.state.attrition >= PmCb.settings.maxAttrition;
 };
 
+PmCb.enforceSeasonEndCampCutoff = function (nowSec) {
+	if (typeof PmCb.getSeasonTimingInfo !== 'function') return false;
+	const info = PmCb.getSeasonTimingInfo(nowSec || PmCb.nowSecForAutopilot());
+	PmCb.state.seasonTiming = info;
+
+	if (!info.inLast12h || !info.endSec) {
+		PmCb.state.campCutoffActive = false;
+		return false;
+	}
+
+	PmCb.state.campCutoffActive = true;
+	if (PmCb.settings.campCutoffSeasonEnd === info.endSec) {
+		return false;
+	}
+
+	PmCb.settings.campCutoffSeasonEnd = info.endSec;
+	const wasEnabled = Boolean(PmCb.settings.autoBuildCamps);
+	PmCb.settings.autoBuildCamps = false;
+	PmCb.saveSettings();
+
+	if (wasEnabled) {
+		PmCb.playTone('next');
+		const remTxt = (typeof PmCb.formatSeasonRemaining === 'function') ? PmCb.formatSeasonRemaining(info.remainingSec) : '< 12h';
+		PmCb.state.statusText = `🏁 Do konce CB zbývá ${remTxt} (< 12h) — stavění oblehů automaticky vypnuto`;
+		if (PmCb.state.phase === 'BUILD' && !PmCb.isOverAttritionLimit()) {
+			PmCb.finishActiveBuild('KONEC_CB_12H');
+			return true;
+		}
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+		return true;
+	}
+	return false;
+};
+
 PmCb.isAdjacentToOwn = function (provId) {
 	const ownId = PmCb.state.ownParticipantId;
 	if (ownId === null || ownId === undefined) return false;
@@ -232,6 +266,10 @@ PmCb.finishActiveBuild = function (reason) {
 };
 
 PmCb.toggleAutoBuildCamps = function () {
+	const info = (typeof PmCb.getSeasonTimingInfo === 'function') ? PmCb.getSeasonTimingInfo() : null;
+	if (!PmCb.settings.autoBuildCamps && info && info.inLast12h && info.endSec) {
+		PmCb.settings.campCutoffSeasonEnd = info.endSec;
+	}
 	PmCb.settings.autoBuildCamps = !PmCb.settings.autoBuildCamps;
 	PmCb.saveSettings();
 	PmCb.playTone('calib');
@@ -447,8 +485,12 @@ PmCb.startNextCampBuild = function (cand, nowMs, prefixTxt) {
 PmCb.evaluateAutopilot = function () {
 	if (PmCb.state.calibWizard.active) return;
 
+	const nowMs = Date.now();
+	const nowSec = PmCb.nowSecForAutopilot();
+	PmCb.enforceSeasonEndCampCutoff(nowSec);
+
 	if (PmCb.state.testOverride) {
-		if (Date.now() < PmCb.state.testOverride.expiresAt) {
+		if (nowMs < PmCb.state.testOverride.expiresAt) {
 			PmCb.setTitleCommand(PmCb.state.testOverride.cmd);
 			return;
 		}
@@ -476,15 +518,13 @@ PmCb.evaluateAutopilot = function () {
 
 	const overAttrition = PmCb.isOverAttritionLimit();
 	if (overAttrition && !PmCb.settings.autoBuildCamps) {
+		const cutoffNote = PmCb.state.campCutoffActive ? ' (konec CB < 12h, oblehy vypnuty)' : '';
 		PmCb.disarmWithStop(
 			`OSLABENI_${PmCb.state.attrition}`,
-			`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
+			`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}${cutoffNote}`
 		);
 		return;
 	}
-
-	const nowMs = Date.now();
-	const nowSec = PmCb.nowSecForAutopilot();
 
 	if (overAttrition) {
 		if (

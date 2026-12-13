@@ -822,9 +822,13 @@ PmCb.resolveSectorScreenTarget = function (mapId, provId) {
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.serverClockOffsetSec = PmCb.serverClockOffsetSec || 0;
+PmCb.CB_END_CAMP_CUTOFF_SEC = 12 * 3600;
+PmCb.CB_ANCHOR_THU_DAY = Math.floor(Date.UTC(2026, 11, 3) / 86400000);
 
-if (typeof PmCb.settings === 'object' && PmCb.settings && typeof PmCb.settings.autoBuildCamps !== 'boolean') {
-	PmCb.settings.autoBuildCamps = false;
+if (typeof PmCb.settings === 'object' && PmCb.settings) {
+	if (typeof PmCb.settings.autoBuildCamps !== 'boolean') PmCb.settings.autoBuildCamps = false;
+	if (typeof PmCb.settings.knownSeasonEndSec !== 'number') PmCb.settings.knownSeasonEndSec = 0;
+	if (typeof PmCb.settings.campCutoffSeasonEnd !== 'number') PmCb.settings.campCutoffSeasonEnd = 0;
 }
 
 PmCb.markBuildChecked = function (provId, cooldownMs) {
@@ -853,6 +857,157 @@ PmCb.ingestServerTime = function (rawTime) {
 			? diff
 			: (PmCb.serverClockOffsetSec * 0.6 + diff * 0.4);
 	}
+};
+
+PmCb.getPragueTimeParts = function (unixSec) {
+	if (!PmCb._pragueDtf) {
+		PmCb._pragueDtf = new Intl.DateTimeFormat('en-US', {
+			timeZone: 'Europe/Prague',
+			hourCycle: 'h23',
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			weekday: 'short',
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit'
+		});
+	}
+	const parts = PmCb._pragueDtf.formatToParts(new Date(unixSec * 1000));
+	const map = {};
+	for (const p of parts) {
+		if (p.type !== 'literal') map[p.type] = p.value;
+	}
+	return {
+		year: Number(map.year) || 2026,
+		month: Number(map.month) || 1,
+		day: Number(map.day) || 1,
+		weekday: map.weekday || '',
+		hour: (Number(map.hour) || 0) % 24,
+		minute: Number(map.minute) || 0,
+		second: Number(map.second) || 0
+	};
+};
+
+PmCb.pragueDate0800ToUnixSec = function (year, month, day) {
+	const guessSec = Math.floor(Date.UTC(year, month - 1, day, 7, 0, 0) / 1000);
+	const p = PmCb.getPragueTimeParts(guessSec);
+	const corrSec = (8 - p.hour) * 3600 - p.minute * 60 - p.second;
+	return guessSec + corrSec;
+};
+
+PmCb.ingestSeasonEndFromDto = function (dto, nowSec) {
+	if (!dto || typeof dto !== 'object') return;
+	const now = nowSec || PmCb.getAccurateNowSec();
+	const skipKeys = {
+		provinces: 1, map: 1, battlegroundParticipants: 1, signals: 1,
+		provinceSignals: 1, playerParticipant: 1, currentPlayerParticipant: 1,
+		conquestProgress: 1, placedBuildings: 1, league: 1
+	};
+	const endKeyRe = /^(end|ends|endAt|endsAt|endTime|endDate|finishAt|finishedAt|closingAt|closesAt|until|activeUntil|runningUntil|nextStateChangeAt|seasonEnd|battlegroundEnd|currentBattlegroundEnd)$/i;
+	const startKeyRe = /^(start|starts|startAt|startedAt|startTime|startDate|seasonStart|battlegroundStart|activeSince)$/i;
+	const remKeyRe = /^(remainingTime|remainingSeconds|timeLeft|endsIn)$/i;
+
+	const acceptEndSec = (candSec) => {
+		if (!Number.isFinite(candSec)) return false;
+		let ts = candSec > 1e12 ? Math.round(candSec / 1000) : Math.round(candSec);
+		if (ts < now - 120 || ts > now + 11.2 * 86400) return false;
+		const p = PmCb.getPragueTimeParts(ts);
+		const isMon0800 = p.weekday === 'Mon' && ((p.hour === 8 && p.minute <= 5) || (p.hour === 7 && p.minute >= 55));
+		if (!isMon0800) return false;
+		const endDayNum = Math.floor(Date.UTC(p.year, p.month - 1, p.day) / 86400000);
+		const endCyc = ((endDayNum - PmCb.CB_ANCHOR_THU_DAY) % 14 + 14) % 14;
+		if (endCyc === 4) return false;
+		const exactMon0800 = PmCb.pragueDate0800ToUnixSec(p.year, p.month, p.day);
+		PmCb.state.serverSeasonEndSec = exactMon0800;
+		if (PmCb.settings && PmCb.settings.knownSeasonEndSec !== exactMon0800) {
+			PmCb.settings.knownSeasonEndSec = exactMon0800;
+			if (typeof PmCb.saveSettings === 'function') PmCb.saveSettings();
+		}
+		return true;
+	};
+
+	const acceptStartSec = (candSec) => {
+		if (!Number.isFinite(candSec)) return false;
+		let ts = candSec > 1e12 ? Math.round(candSec / 1000) : Math.round(candSec);
+		if (ts < now - 11.2 * 86400 || ts > now + 300) return false;
+		const p = PmCb.getPragueTimeParts(ts);
+		const isThu0800 = p.weekday === 'Thu' && ((p.hour === 8 && p.minute <= 5) || (p.hour === 7 && p.minute >= 55));
+		if (!isThu0800) return false;
+		const endUtc = new Date(Date.UTC(p.year, p.month - 1, p.day) + 11 * 86400000);
+		const endSec = PmCb.pragueDate0800ToUnixSec(endUtc.getUTCFullYear(), endUtc.getUTCMonth() + 1, endUtc.getUTCDate());
+		return acceptEndSec(endSec);
+	};
+
+	const walk = (obj, depth) => {
+		if (!obj || typeof obj !== 'object' || depth > 2) return false;
+		for (const [k, v] of Object.entries(obj)) {
+			if (skipKeys[k]) continue;
+			if (typeof v === 'number') {
+				if (endKeyRe.test(k) && acceptEndSec(v)) return true;
+				if (startKeyRe.test(k) && acceptStartSec(v)) return true;
+				if (remKeyRe.test(k) && v > 0 && v <= 11.2 * 86400 && acceptEndSec(now + v)) return true;
+			} else if (v && typeof v === 'object' && !Array.isArray(v)) {
+				if (walk(v, depth + 1)) return true;
+			}
+		}
+		return false;
+	};
+	walk(dto, 0);
+};
+
+PmCb.getCalendarSeasonEndSec = function (nowSec) {
+	const now = nowSec || PmCb.getAccurateNowSec();
+	const p = PmCb.getPragueTimeParts(now);
+	const curDayNum = Math.floor(Date.UTC(p.year, p.month - 1, p.day) / 86400000);
+	const cyc = ((curDayNum - PmCb.CB_ANCHOR_THU_DAY) % 14 + 14) % 14;
+
+	if (cyc === 0 && p.hour < 8) return null;
+	if (cyc === 11 && p.hour >= 8) return null;
+	if (cyc >= 12) return null;
+
+	const daysToEnd = 11 - cyc;
+	const endUtc = new Date((curDayNum + daysToEnd) * 86400000);
+	return PmCb.pragueDate0800ToUnixSec(endUtc.getUTCFullYear(), endUtc.getUTCMonth() + 1, endUtc.getUTCDate());
+};
+
+PmCb.getSeasonTimingInfo = function (nowSec) {
+	const now = nowSec || PmCb.getAccurateNowSec();
+	let endSec = null;
+	let source = 'none';
+
+	const srv = Number(PmCb.state.serverSeasonEndSec) || Number(PmCb.settings?.knownSeasonEndSec) || 0;
+	if (srv > now && srv <= now + 11.2 * 86400) {
+		endSec = srv;
+		source = 'server';
+	} else {
+		const calEnd = PmCb.getCalendarSeasonEndSec(now);
+		if (calEnd && calEnd > now) {
+			endSec = calEnd;
+			source = 'calendar';
+		}
+	}
+
+	if (!endSec) {
+		return { endSec: null, remainingSec: null, inLast12h: false, source: 'none' };
+	}
+	const remSec = Math.max(0, endSec - now);
+	return {
+		endSec,
+		remainingSec: remSec,
+		inLast12h: remSec > 0 && remSec <= PmCb.CB_END_CAMP_CUTOFF_SEC,
+		source
+	};
+};
+
+PmCb.formatSeasonRemaining = function (remSec) {
+	if (!Number.isFinite(remSec) || remSec <= 0) return '';
+	const totalMin = Math.max(1, Math.floor(remSec / 60));
+	const d = Math.floor(totalMin / 1440);
+	const h = Math.floor((totalMin % 1440) / 60);
+	const m = totalMin % 60;
+	if (d > 0) return `${d}d ${h}h`;
+	return `${h}h ${String(m).padStart(2, '0')}m`;
 };
 
 PmCb.sumConquestProgress = function (arr) {
@@ -1128,6 +1283,7 @@ PmCb.collectSignalCollection = function (col, outMap, nextProvs, ownPid) {
 
 PmCb.ingestBattleground = function (bg) {
 	if (!bg || !bg.map) return;
+	PmCb.ingestSeasonEndFromDto(bg);
 	const mapId = bg.map.id || PmCb.state.mapId;
 	PmCb.state.mapId = mapId;
 	PmCb.state.activeMap = 'gg';
@@ -1282,7 +1438,10 @@ PmCb.syncFromForgeHammerGlobals = function () {
 		const fh = (typeof FH !== 'undefined') ? FH : window.FH;
 		if (fh && fh.ActiveMap) PmCb.state.activeMap = fh.ActiveMap;
 		const gf = (typeof GuildFights !== 'undefined') ? GuildFights : window.GuildFights;
-		if (gf && gf.MapData && gf.MapData.map && !PmCb.state.mapId) PmCb.ingestBattleground(gf.MapData);
+		if (gf && gf.MapData) {
+			if (!PmCb.state.serverSeasonEndSec) PmCb.ingestSeasonEndFromDto(gf.MapData);
+			if (gf.MapData.map && !PmCb.state.mapId) PmCb.ingestBattleground(gf.MapData);
+		}
 	} catch (_) {}
 };
 
@@ -1301,6 +1460,10 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 		PmCb.state.lastPreviewAt = Date.now();
 	}
 	if (!PmCb.state.armed || PmCb.state.activeMap !== 'gg') return;
+
+	if (typeof PmCb.enforceSeasonEndCampCutoff === 'function') {
+		PmCb.enforceSeasonEndCampCutoff();
+	}
 
 	if (!PmCb.settings.ignoreLimits && PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
 		if (PmCb.settings.autoBuildCamps) {
@@ -1415,10 +1578,19 @@ PmCb.attachProxyHooks = function () {
 		else if (rd && typeof rd.time === 'number') PmCb.ingestServerTime(rd.time);
 	});
 
+	fh.proxy.addHandler('GuildBattlegroundStateService', 'all', (data) => {
+		if (data && data.responseData) PmCb.ingestSeasonEndFromDto(data.responseData);
+	});
+
+	fh.proxy.addWsHandler('GuildBattlegroundStateService', 'all', (data) => {
+		if (data && data.responseData) PmCb.ingestSeasonEndFromDto(data.responseData);
+	});
+
 	fh.proxy.addHandler('GuildBattlegroundService', 'all', (data) => {
 		if (!data) return;
 		const mth = data.requestMethod;
 		const rd = data.responseData;
+		if (rd && typeof rd === 'object' && !Array.isArray(rd)) PmCb.ingestSeasonEndFromDto(rd);
 		if (mth === 'getBattleground') PmCb.ingestBattleground(rd);
 		else if (mth === 'getPlayerParticipant') PmCb.ingestPlayerParticipant(rd);
 		else if (mth === 'getProvinces' || Array.isArray(rd)) PmCb.ingestProvincesArray(rd);
@@ -1431,6 +1603,7 @@ PmCb.attachProxyHooks = function () {
 		if (!data) return;
 		const mth = data.requestMethod;
 		const rd = data.responseData;
+		if (rd && typeof rd === 'object' && !Array.isArray(rd)) PmCb.ingestSeasonEndFromDto(rd);
 		if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
 			PmCb.ingestProvincesArray(rd);
 		} else if (mth === 'getAction' && rd?.action === 'province_conquered') {
@@ -1525,6 +1698,10 @@ PmCb.attachProxyHooks = function () {
 
 				PmCb.state.consecutiveLosses = 0;
 
+				if (typeof PmCb.enforceSeasonEndCampCutoff === 'function') {
+					PmCb.enforceSeasonEndCampCutoff();
+				}
+
 				if (PmCb.state.armed && !PmCb.settings.ignoreLimits && PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
 					if (PmCb.settings.autoBuildCamps) {
 						PmCb.triggerCloseAndNext(`OSLABENI_${PmCb.state.attrition}`);
@@ -1607,6 +1784,40 @@ PmCb.isOverAttritionLimit = function () {
 	return !PmCb.settings.ignoreLimits &&
 		PmCb.state.attrition !== null &&
 		PmCb.state.attrition >= PmCb.settings.maxAttrition;
+};
+
+PmCb.enforceSeasonEndCampCutoff = function (nowSec) {
+	if (typeof PmCb.getSeasonTimingInfo !== 'function') return false;
+	const info = PmCb.getSeasonTimingInfo(nowSec || PmCb.nowSecForAutopilot());
+	PmCb.state.seasonTiming = info;
+
+	if (!info.inLast12h || !info.endSec) {
+		PmCb.state.campCutoffActive = false;
+		return false;
+	}
+
+	PmCb.state.campCutoffActive = true;
+	if (PmCb.settings.campCutoffSeasonEnd === info.endSec) {
+		return false;
+	}
+
+	PmCb.settings.campCutoffSeasonEnd = info.endSec;
+	const wasEnabled = Boolean(PmCb.settings.autoBuildCamps);
+	PmCb.settings.autoBuildCamps = false;
+	PmCb.saveSettings();
+
+	if (wasEnabled) {
+		PmCb.playTone('next');
+		const remTxt = (typeof PmCb.formatSeasonRemaining === 'function') ? PmCb.formatSeasonRemaining(info.remainingSec) : '< 12h';
+		PmCb.state.statusText = `🏁 Do konce CB zbývá ${remTxt} (< 12h) — stavění oblehů automaticky vypnuto`;
+		if (PmCb.state.phase === 'BUILD' && !PmCb.isOverAttritionLimit()) {
+			PmCb.finishActiveBuild('KONEC_CB_12H');
+			return true;
+		}
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+		return true;
+	}
+	return false;
 };
 
 PmCb.isAdjacentToOwn = function (provId) {
@@ -1815,6 +2026,10 @@ PmCb.finishActiveBuild = function (reason) {
 };
 
 PmCb.toggleAutoBuildCamps = function () {
+	const info = (typeof PmCb.getSeasonTimingInfo === 'function') ? PmCb.getSeasonTimingInfo() : null;
+	if (!PmCb.settings.autoBuildCamps && info && info.inLast12h && info.endSec) {
+		PmCb.settings.campCutoffSeasonEnd = info.endSec;
+	}
 	PmCb.settings.autoBuildCamps = !PmCb.settings.autoBuildCamps;
 	PmCb.saveSettings();
 	PmCb.playTone('calib');
@@ -2030,8 +2245,12 @@ PmCb.startNextCampBuild = function (cand, nowMs, prefixTxt) {
 PmCb.evaluateAutopilot = function () {
 	if (PmCb.state.calibWizard.active) return;
 
+	const nowMs = Date.now();
+	const nowSec = PmCb.nowSecForAutopilot();
+	PmCb.enforceSeasonEndCampCutoff(nowSec);
+
 	if (PmCb.state.testOverride) {
-		if (Date.now() < PmCb.state.testOverride.expiresAt) {
+		if (nowMs < PmCb.state.testOverride.expiresAt) {
 			PmCb.setTitleCommand(PmCb.state.testOverride.cmd);
 			return;
 		}
@@ -2059,15 +2278,13 @@ PmCb.evaluateAutopilot = function () {
 
 	const overAttrition = PmCb.isOverAttritionLimit();
 	if (overAttrition && !PmCb.settings.autoBuildCamps) {
+		const cutoffNote = PmCb.state.campCutoffActive ? ' (konec CB < 12h, oblehy vypnuty)' : '';
 		PmCb.disarmWithStop(
 			`OSLABENI_${PmCb.state.attrition}`,
-			`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
+			`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}${cutoffNote}`
 		);
 		return;
 	}
-
-	const nowMs = Date.now();
-	const nowSec = PmCb.nowSecForAutopilot();
 
 	if (overAttrition) {
 		if (
@@ -2719,6 +2936,17 @@ PmCb.getAttBadgeProps = function () {
 	return { text: `Oslabení: ${attTxt} / ${PmCb.settings.maxAttrition}`, cls: 'pmcb-badge ' + (isOver ? 'err' : 'ok') };
 };
 
+PmCb.getSeasonBadgeProps = function () {
+	const info = PmCb.state.seasonTiming || ((typeof PmCb.getSeasonTimingInfo === 'function') ? PmCb.getSeasonTimingInfo() : null);
+	if (!info || !info.remainingSec) return { text: '', cls: 'pmcb-badge' };
+	const txt = (typeof PmCb.formatSeasonRemaining === 'function') ? PmCb.formatSeasonRemaining(info.remainingSec) : '';
+	if (!txt) return { text: '', cls: 'pmcb-badge' };
+	return {
+		text: `🏁 ${txt}`,
+		cls: 'pmcb-badge ' + (info.inLast12h ? 'warn' : 'ok')
+	};
+};
+
 PmCb.renderPanel = function (forceRebuild) {
 	if (PmCb.state.activeMap !== 'gg') return;
 	const panel = PmCb.ensurePanelDom();
@@ -2759,13 +2987,16 @@ PmCb.renderPanel = function (forceRebuild) {
 	const unl = PmCb.settings.ignoreLimits;
 	const allOpen = PmCb.settings.fightUnmarked;
 	const autoCamps = Boolean(PmCb.settings.autoBuildCamps);
+	const seasonInfo = PmCb.state.seasonTiming || ((typeof PmCb.getSeasonTimingInfo === 'function') ? PmCb.getSeasonTimingInfo() : null);
+	const inLast12h = Boolean(PmCb.state.campCutoffActive || (seasonInfo && seasonInfo.inLast12h));
+	const sb = PmCb.getSeasonBadgeProps();
 
 	const structSig = JSON.stringify({
 		w: wiz.active ? wiz.step : 0,
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, ac: autoCamps, tr: PmCb.state.activeTrial,
+		unl: unl, ao: allOpen, ac: autoCamps, l12: inLast12h, hasSb: Boolean(sb.text), tr: PmCb.state.activeTrial,
 		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
@@ -2779,6 +3010,8 @@ PmCb.renderPanel = function (forceRebuild) {
 		if (stEl) stEl.textContent = PmCb.state.statusText;
 		const attEl = document.getElementById('pmcb-att-badge');
 		if (attEl) { const bp = PmCb.getAttBadgeProps(); attEl.textContent = bp.text; attEl.className = bp.cls; }
+		const sbEl = document.getElementById('pmcb-season-badge');
+		if (sbEl && sb.text) { sbEl.textContent = sb.text; sbEl.className = sb.cls; }
 		const fEl = document.getElementById('pmcb-fights-cnt');
 		if (fEl) fEl.textContent = fightsLabel;
 		for (const t of targets) {
@@ -2839,6 +3072,12 @@ PmCb.renderPanel = function (forceRebuild) {
 		}).join('');
 
 	const campStyle = autoCamps ? 'border-color:#f59e0b;color:#fde68a;background:rgba(217,119,6,0.22);' : '';
+	const campBtnText = autoCamps
+		? (inLast12h ? '🏰 Oblehy: POLNÍ TÁBOR ZAP (vynuceno < 12h)' : '🏰 Oblehy: POLNÍ TÁBOR ZAP (max 2 pole)')
+		: (inLast12h ? '🏰 Oblehy: VYPNUTO (konec CB < 12h)' : '🏰 Oblehy: VYPNUTO (nestaví budovy)');
+	const seasonBadgeHtml = sb.text
+		? `<span class="${sb.cls}" id="pmcb-season-badge" title="Zbývající čas do konce aktuálního 11denního kola CB (12h před koncem se oblehy samy vypnou)" style="margin-right:4px;">${sb.text}</span>`
+		: '';
 
 	body.innerHTML = `
 		<div class="pmcb-row">
@@ -2848,7 +3087,7 @@ PmCb.renderPanel = function (forceRebuild) {
 		<div class="pmcb-row">
 			<span class="pmcb-sub"><b>${mapName}</b></span>
 			<span>
-				<span class="pmcb-badge ${calCls}">${hasCalib ? 'Kalibrace OK' : 'Chybí kal.'}</span>
+				${seasonBadgeHtml}<span class="pmcb-badge ${calCls}">${hasCalib ? 'Kal. OK' : 'Chybí kal.'}</span>
 				<button class="pmcb-icon-btn" id="pmcb-btn-cal-copy" title="Zkopírovat kalibraci pro jiný svět">📋</button>
 				<button class="pmcb-icon-btn" id="pmcb-btn-cal-paste" title="Vložit kalibraci ze Světa H">📥</button>
 			</span>
@@ -2860,8 +3099,8 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
 		</button>
-		<button class="pmcb-btn pmcb-btn-mode${autoCamps ? ' active' : ''}" id="pmcb-btn-camps" style="${campStyle}" title="Ve volném čase i po dosažení limitu oslabení zkontroluje vlastní sektory a dostaví Polní tábor (-40 %) max. do 2 polí bez diamantů">
-			${autoCamps ? '🏰 Oblehy: POLNÍ TÁBOR ZAP (max 2 pole)' : '🏰 Oblehy: VYPNUTO (nestaví budovy)'}
+		<button class="pmcb-btn pmcb-btn-mode${autoCamps ? ' active' : ''}" id="pmcb-btn-camps" style="${campStyle}" title="Ve volném čase i po dosažení limitu oslabení dostaví Polní tábor (-40 %) max. do 2 polí bez diamantů; 12h před koncem CB se automaticky vypne">
+			${campBtnText}
 		</button>
 		<div class="pmcb-card">
 			<div class="pmcb-row${dimCls}"><span>Max. postih sektoru (%):</span><input type="number" class="pmcb-input" id="pmcb-in-pen" min="0" max="100" step="5" value="${PmCb.settings.maxPenalty}"></div>
