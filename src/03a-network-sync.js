@@ -201,6 +201,14 @@ PmCb.sumConquestProgress = function (arr) {
 	return sum;
 };
 
+PmCb.normalizeSignalToken = function (rawVal) {
+	if (typeof rawVal !== 'string') return '';
+	const s = rawVal.toLowerCase().trim();
+	if (s === 'focus' || s === 'target' || s === 'attack') return 'focus';
+	if (s === 'ignore' || s === 'stop' || s === 'dont_attack' || s === 'do_not_attack') return 'ignore';
+	return '';
+};
+
 PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	if (!raw || typeof raw !== 'object') return existing || null;
 	const pid = Number(raw.id ?? existing?.id ?? 0) || 0;
@@ -211,8 +219,9 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	const isInitialLoad = Boolean(opts && opts.isInitialLoad);
 	const ownerChanged = (prev.ownerId !== undefined && ownerId !== undefined && ownerId !== prev.ownerId);
 
-	if (ownerChanged && PmCb.state.buildCheckedUntil) {
-		delete PmCb.state.buildCheckedUntil[pid];
+	if (ownerChanged) {
+		if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
+		if (PmCb.state.signals) delete PmCb.state.signals[pid];
 	}
 
 	let conquestProgress;
@@ -352,7 +361,9 @@ PmCb.handleBuildingServiceEvent = function (data, postData) {
 
 	const prov = (pid !== null) ? PmCb.state.provinces[pid] : null;
 	if (prov) {
-		if (rd && typeof rd === 'object') {
+		if (Array.isArray(rd) && (mth.indexOf('placed') >= 0 || mth.indexOf('province') >= 0)) {
+			prov.usedBuildingSlots = rd.length;
+		} else if (rd && typeof rd === 'object') {
 			if (typeof rd.usedBuildingSlots === 'number') {
 				prov.usedBuildingSlots = rd.usedBuildingSlots;
 			} else if (Array.isArray(rd.placedBuildings)) {
@@ -438,27 +449,40 @@ PmCb.isRecentlyClosedPid = function (pid) {
 		pid !== PmCb.state.activeTargetId;
 };
 
-PmCb.collectSignalCollection = function (col, outMap, nextProvs, ownPid) {
+PmCb.collectIdListAsSignal = function (idArr, sigType, outMap) {
+	if (!Array.isArray(idArr)) return;
+	for (const rawId of idArr) {
+		const spid = Number((rawId && typeof rawId === 'object') ? (rawId.provinceId ?? rawId.id) : rawId);
+		if (Number.isFinite(spid) && spid >= 0) {
+			outMap[spid] = sigType;
+		}
+	}
+};
+
+PmCb.collectSignalCollection = function (col, outMap) {
 	if (!col) return;
 	if (Array.isArray(col)) {
 		for (const sig of col) {
 			if (!sig || typeof sig !== 'object') continue;
 			const spid = Number(sig.provinceId ?? sig.province?.id ?? sig.id ?? 0) || 0;
-			const rawVal = sig.signal ?? sig.type ?? '';
-			const sType = typeof rawVal === 'string' ? rawVal.toLowerCase().trim() : '';
-			if ((sType === 'focus' || sType === 'ignore') && nextProvs[spid]?.ownerId !== ownPid) {
-				outMap[spid] = sType;
-			}
+			const rawVal = sig.signal ?? sig.type ?? (sig.ignored ? 'ignore' : (sig.focused ? 'focus' : ''));
+			const sType = PmCb.normalizeSignalToken(rawVal);
+			if (sType) outMap[spid] = sType;
 		}
 	} else if (typeof col === 'object') {
+		if (Array.isArray(col.ignoredProvinces) || Array.isArray(col.focusedProvinces) || Array.isArray(col.ignored) || Array.isArray(col.focused)) {
+			PmCb.collectIdListAsSignal(col.focusedProvinces || col.focused, 'focus', outMap);
+			PmCb.collectIdListAsSignal(col.ignoredProvinces || col.ignored, 'ignore', outMap);
+			return;
+		}
 		for (const [k, val] of Object.entries(col)) {
-			const spid = Number(val?.provinceId ?? k ?? 0);
+			const spid = Number(val?.provinceId ?? k);
 			if (!Number.isFinite(spid)) continue;
-			const rawVal = (typeof val === 'string') ? val : (val?.signal ?? val?.type ?? '');
-			const sType = typeof rawVal === 'string' ? rawVal.toLowerCase().trim() : '';
-			if ((sType === 'focus' || sType === 'ignore') && nextProvs[spid]?.ownerId !== ownPid) {
-				outMap[spid] = sType;
-			}
+			const rawVal = (typeof val === 'string')
+				? val
+				: (val?.signal ?? val?.type ?? (val?.ignored ? 'ignore' : (val?.focused ? 'focus' : '')));
+			const sType = PmCb.normalizeSignalToken(rawVal);
+			if (sType) outMap[spid] = sType;
 		}
 	}
 };
@@ -490,23 +514,27 @@ PmCb.ingestBattleground = function (bg) {
 	PmCb.state.provinces = nextProvs;
 
 	const nextSignals = {};
-	PmCb.collectSignalCollection(bg.signals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
-	PmCb.collectSignalCollection(bg.provinceSignals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
-	PmCb.collectSignalCollection(bg.currentParticipant?.signals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
-	PmCb.collectSignalCollection(bg.playerParticipant?.signals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
+	PmCb.collectSignalCollection(bg.signals, nextSignals);
+	PmCb.collectSignalCollection(bg.provinceSignals, nextSignals);
+	PmCb.collectSignalCollection(bg, nextSignals);
+	PmCb.collectSignalCollection(bg.currentParticipant?.signals, nextSignals);
+	PmCb.collectSignalCollection(bg.currentParticipant, nextSignals);
+	PmCb.collectSignalCollection(bg.playerParticipant?.signals, nextSignals);
 
 	if (Array.isArray(bg.battlegroundParticipants)) {
 		const ownPart = bg.battlegroundParticipants.find((p, idx) => p && (p.participantId ?? idx) === PmCb.state.ownParticipantId);
-		if (ownPart) PmCb.collectSignalCollection(ownPart.signals, nextSignals, nextProvs, PmCb.state.ownParticipantId);
+		if (ownPart) {
+			PmCb.collectSignalCollection(ownPart.signals, nextSignals);
+			PmCb.collectSignalCollection(ownPart, nextSignals);
+		}
 	}
 	for (let i = 0; i < rawProvs.length; i++) {
 		const rp = rawProvs[i];
 		if (!rp) continue;
 		const spid = (rp.id !== undefined) ? (Number(rp.id) || 0) : i;
-		if (nextProvs[spid]?.ownerId === PmCb.state.ownParticipantId) continue;
 		const rawVal = rp.signal ?? rp.provinceSignal ?? (rp.ignored ? 'ignore' : (rp.focused ? 'focus' : ''));
-		const sType = typeof rawVal === 'string' ? rawVal.toLowerCase().trim() : '';
-		if (sType === 'focus' || sType === 'ignore') nextSignals[spid] = sType;
+		const sType = PmCb.normalizeSignalToken(rawVal);
+		if (sType) nextSignals[spid] = sType;
 	}
 	PmCb.state.signals = nextSignals;
 
@@ -553,12 +581,10 @@ PmCb.ingestProvincesArray = function (arr) {
 		const pid = Number(item.id ?? 0) || 0;
 		const updated = PmCb.normalizeProvince(item, mapId, PmCb.state.provinces[pid]);
 		PmCb.state.provinces[pid] = updated;
-		if (updated.ownerId !== undefined && updated.ownerId === PmCb.state.ownParticipantId) {
-			delete PmCb.state.signals[pid];
-		} else if ('signal' in item || 'ignored' in item || 'focused' in item) {
-			const rawVal = item.signal ?? (item.ignored ? 'ignore' : (item.focused ? 'focus' : ''));
-			const sType = typeof rawVal === 'string' ? rawVal.toLowerCase().trim() : '';
-			if (sType === 'focus' || sType === 'ignore') PmCb.state.signals[pid] = sType;
+		if ('signal' in item || 'provinceSignal' in item || 'ignored' in item || 'focused' in item) {
+			const rawVal = item.signal ?? item.provinceSignal ?? (item.ignored ? 'ignore' : (item.focused ? 'focus' : ''));
+			const sType = PmCb.normalizeSignalToken(rawVal);
+			if (sType) PmCb.state.signals[pid] = sType;
 			else delete PmCb.state.signals[pid];
 		}
 	}
@@ -568,28 +594,46 @@ PmCb.ingestProvincesArray = function (arr) {
 };
 
 PmCb.applyOneSignalDto = function (dto, methodHint) {
+	const mLow = String(methodHint || '').toLowerCase();
+	if (typeof dto === 'number' && Number.isFinite(dto)) {
+		if (mLow.indexOf('remove') >= 0 || mLow.indexOf('delete') >= 0 || mLow.indexOf('clear') >= 0) {
+			delete PmCb.state.signals[dto];
+		} else if (mLow.indexOf('ignore') >= 0) {
+			PmCb.state.signals[dto] = 'ignore';
+		} else if (mLow.indexOf('focus') >= 0) {
+			PmCb.state.signals[dto] = 'focus';
+		}
+		return;
+	}
 	if (!dto || typeof dto !== 'object') return;
+	if (dto.participantId !== undefined && PmCb.state.ownParticipantId !== null && dto.participantId !== PmCb.state.ownParticipantId) {
+		return;
+	}
 	if (dto.action === 'province_conquered') {
-		for (const [k, prov] of Object.entries(PmCb.state.provinces)) {
-			if (prov && prov.ownerId === PmCb.state.ownParticipantId) delete PmCb.state.signals[Number(k) || 0];
+		if (typeof dto.provinceId === 'number') {
+			delete PmCb.state.signals[dto.provinceId];
+		} else {
+			for (const [k, prov] of Object.entries(PmCb.state.provinces)) {
+				if (prov && prov.ownerId === PmCb.state.ownParticipantId) delete PmCb.state.signals[Number(k) || 0];
+			}
 		}
 		return;
 	}
 	const isSigObj = (typeof dto.__class__ === 'string' && dto.__class__.indexOf('Signal') >= 0) ||
-		'signal' in dto || 'provinceId' in dto ||
-		(typeof methodHint === 'string' && methodHint.toLowerCase().indexOf('signal') >= 0);
+		'signal' in dto || 'type' in dto || 'provinceId' in dto || 'ignored' in dto || 'focused' in dto ||
+		mLow.indexOf('signal') >= 0;
 	if (!isSigObj) return;
 
-	const pid = Number(dto.provinceId ?? dto.province?.id ?? dto.id ?? 0) || 0;
-	const mLow = String(methodHint || '').toLowerCase();
-	const rawSig = typeof dto.signal === 'string' ? dto.signal.toLowerCase().trim() : '';
+	const pid = Number(dto.provinceId ?? dto.province?.id ?? dto.id ?? -1);
+	if (!Number.isFinite(pid) || pid < 0) return;
 
-	if (mLow.indexOf('remove') >= 0 || mLow.indexOf('delete') >= 0 || mLow.indexOf('clear') >= 0) {
+	const rawVal = dto.signal ?? dto.type ?? (dto.ignored === true ? 'ignore' : (dto.focused === true ? 'focus' : ''));
+	const sType = PmCb.normalizeSignalToken(rawVal);
+
+	if (mLow.indexOf('remove') >= 0 || mLow.indexOf('delete') >= 0 || mLow.indexOf('clear') >= 0 || dto.removed === true) {
 		delete PmCb.state.signals[pid];
-	} else if (rawSig === 'focus' || rawSig === 'ignore') {
-		if (PmCb.state.provinces[pid]?.ownerId !== PmCb.state.ownParticipantId) {
-			PmCb.state.signals[pid] = rawSig;
-		}
+	} else if (sType) {
+		PmCb.state.signals[pid] = sType;
 	} else {
 		delete PmCb.state.signals[pid];
 	}
@@ -597,15 +641,37 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 
 PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 	if (sigData === undefined || sigData === null) return;
-	if (Array.isArray(sigData)) {
-		PmCb.state.signals = {};
-		for (const item of sigData) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
+	const mLow = String(methodHint || '').toLowerCase();
+
+	if (typeof sigData === 'number') {
+		PmCb.applyOneSignalDto(sigData, methodHint);
+	} else if (Array.isArray(sigData)) {
+		if (sigData.length > 0 && typeof sigData[0] === 'number') {
+			for (const numId of sigData) PmCb.applyOneSignalDto(numId, methodHint);
+		} else {
+			PmCb.state.signals = {};
+			for (const item of sigData) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
+		}
 	} else if (typeof sigData === 'object') {
+		if (sigData.participantId !== undefined && PmCb.state.ownParticipantId !== null && sigData.participantId !== PmCb.state.ownParticipantId) {
+			return;
+		}
 		if (Array.isArray(sigData.signals)) {
-			if (sigData.participantId === undefined || PmCb.state.ownParticipantId === null || sigData.participantId === PmCb.state.ownParticipantId) {
-				PmCb.state.signals = {};
-				for (const item of sigData.signals) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
-			}
+			PmCb.state.signals = {};
+			for (const item of sigData.signals) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
+		} else if (
+			Array.isArray(sigData.ignoredProvinces) ||
+			Array.isArray(sigData.focusedProvinces) ||
+			Array.isArray(sigData.ignored) ||
+			Array.isArray(sigData.focused)
+		) {
+			const nextMap = {};
+			PmCb.collectSignalCollection(sigData, nextMap);
+			PmCb.state.signals = nextMap;
+		} else if (!('provinceId' in sigData) && !('id' in sigData) && !('signal' in sigData) && !('action' in sigData) && mLow.indexOf('get') >= 0) {
+			const nextMap = {};
+			PmCb.collectSignalCollection(sigData, nextMap);
+			PmCb.state.signals = nextMap;
 		} else {
 			PmCb.applyOneSignalDto(sigData, methodHint || 'updateSignal');
 		}
@@ -726,6 +792,58 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 	}
 };
 
+PmCb.registerWsHandler = function (proxy, service, cb) {
+	if (!proxy || typeof proxy.addWsHandler !== 'function' || typeof cb !== 'function') return;
+	let expectsMethodArg = proxy.addWsHandler.length >= 3;
+	if (!expectsMethodArg && proxy.addWsHandler.length === 0) {
+		try {
+			const fnSrc = Function.prototype.toString.call(proxy.addWsHandler);
+			expectsMethodArg = /\(\s*[^,)]+\s*,\s*method\b/i.test(fnSrc);
+		} catch (_) {}
+	}
+	if (expectsMethodArg) {
+		proxy.addWsHandler(service, 'all', cb);
+	} else {
+		proxy.addWsHandler(service, cb);
+	}
+};
+
+PmCb.handleSignalsHttpEvent = function (data, postData) {
+	const mth = data && data.requestMethod;
+	if (data && data.responseData !== undefined && typeof data.responseData === 'object' && data.responseData !== null) {
+		if (
+			'signal' in data.responseData ||
+			'type' in data.responseData ||
+			'provinceId' in data.responseData ||
+			Array.isArray(data.responseData) ||
+			Array.isArray(data.responseData.signals) ||
+			Array.isArray(data.responseData.ignoredProvinces) ||
+			Array.isArray(data.responseData.focusedProvinces)
+		) {
+			PmCb.ingestSignalUpdate(data.responseData, mth);
+			return;
+		}
+	}
+	let reqData = (data && Array.isArray(data.requestData)) ? data.requestData : null;
+	let reqMethod = mth;
+	if (!reqData) {
+		const reqList = Array.isArray(postData) ? postData : (postData ? [postData] : []);
+		const req = reqList.find((r) => r && String(r.requestClass || '').indexOf('Signal') >= 0) || reqList[0];
+		if (req && Array.isArray(req.requestData)) {
+			reqData = req.requestData;
+			reqMethod = req.requestMethod || mth;
+		}
+	}
+	if (Array.isArray(reqData) && reqData.length > 0) {
+		const [provId, sig] = reqData;
+		if (typeof provId === 'object' && provId !== null) {
+			PmCb.ingestSignalUpdate(provId, reqMethod);
+		} else {
+			PmCb.ingestSignalUpdate({ provinceId: Number(provId ?? 0) || 0, signal: sig || '' }, reqMethod);
+		}
+	}
+};
+
 PmCb.attachProxyHooks = function () {
 	if (PmCb._hooksAttached) return true;
 	const fh = (typeof FH !== 'undefined') ? FH : window.FH;
@@ -748,25 +866,19 @@ PmCb.attachProxyHooks = function () {
 		if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
 	});
 
-	fh.proxy.addHandler('TimeService', 'all', (data) => {
+	const onTimePacket = (data) => {
 		const rd = data && data.responseData;
 		if (typeof rd === 'number') PmCb.ingestServerTime(rd);
 		else if (rd && typeof rd.time === 'number') PmCb.ingestServerTime(rd.time);
-	});
+	};
+	fh.proxy.addHandler('TimeService', 'all', onTimePacket);
+	PmCb.registerWsHandler(fh.proxy, 'TimeService', onTimePacket);
 
-	fh.proxy.addWsHandler('TimeService', 'all', (data) => {
-		const rd = data && data.responseData;
-		if (typeof rd === 'number') PmCb.ingestServerTime(rd);
-		else if (rd && typeof rd.time === 'number') PmCb.ingestServerTime(rd.time);
-	});
-
-	fh.proxy.addHandler('GuildBattlegroundStateService', 'all', (data) => {
+	const onStatePacket = (data) => {
 		if (data && data.responseData) PmCb.ingestSeasonEndFromDto(data.responseData);
-	});
-
-	fh.proxy.addWsHandler('GuildBattlegroundStateService', 'all', (data) => {
-		if (data && data.responseData) PmCb.ingestSeasonEndFromDto(data.responseData);
-	});
+	};
+	fh.proxy.addHandler('GuildBattlegroundStateService', 'all', onStatePacket);
+	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundStateService', onStatePacket);
 
 	fh.proxy.addHandler('GuildBattlegroundService', 'all', (data) => {
 		if (!data) return;
@@ -775,20 +887,33 @@ PmCb.attachProxyHooks = function () {
 		if (rd && typeof rd === 'object' && !Array.isArray(rd)) PmCb.ingestSeasonEndFromDto(rd);
 		if (mth === 'getBattleground') PmCb.ingestBattleground(rd);
 		else if (mth === 'getPlayerParticipant') PmCb.ingestPlayerParticipant(rd);
-		else if (mth === 'getProvinces' || Array.isArray(rd)) PmCb.ingestProvincesArray(rd);
-		else if (rd && (rd.__class__ === 'GuildBattlegroundPlayerParticipant' || rd.attrition || typeof rd.activeTrial === 'number')) {
+		else if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
+			PmCb.ingestProvincesArray(rd);
+		} else if (String(mth || '').toLowerCase().indexOf('signal') >= 0) {
+			PmCb.ingestSignalUpdate(rd, mth);
+		} else if (rd && (rd.__class__ === 'GuildBattlegroundPlayerParticipant' || rd.attrition || typeof rd.activeTrial === 'number')) {
 			PmCb.ingestPlayerParticipant(rd);
 		}
 	});
 
-	fh.proxy.addWsHandler('GuildBattlegroundService', 'all', (data) => {
+	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundService', (data) => {
 		if (!data) return;
 		const mth = data.requestMethod;
-		const rd = data.responseData;
+		const rd = data.responseData !== undefined ? data.responseData : data;
 		if (rd && typeof rd === 'object' && !Array.isArray(rd)) PmCb.ingestSeasonEndFromDto(rd);
 		if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
 			PmCb.ingestProvincesArray(rd);
 		} else if (mth === 'getAction' && rd?.action === 'province_conquered') {
+			PmCb.ingestSignalUpdate(rd, mth);
+		} else if (
+			String(mth || '').toLowerCase().indexOf('signal') >= 0 ||
+			(rd && typeof rd === 'object' && (
+				(typeof rd.__class__ === 'string' && rd.__class__.indexOf('Signal') >= 0) ||
+				Array.isArray(rd.signals) ||
+				Array.isArray(rd.ignoredProvinces) ||
+				Array.isArray(rd.focusedProvinces)
+			))
+		) {
 			PmCb.ingestSignalUpdate(rd, mth);
 		} else if (rd && (rd.__class__ === 'GuildBattlegroundPlayerParticipant' || rd.attrition || typeof rd.activeTrial === 'number')) {
 			PmCb.ingestPlayerParticipant(rd);
@@ -798,37 +923,23 @@ PmCb.attachProxyHooks = function () {
 	fh.proxy.addHandler('GuildBattlegroundBuildingService', 'all', (data, postData) => {
 		PmCb.handleBuildingServiceEvent(data, postData);
 	});
-
-	fh.proxy.addWsHandler('GuildBattlegroundBuildingService', 'all', (data) => {
+	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundBuildingService', (data) => {
 		PmCb.handleBuildingServiceEvent(data, null);
 	});
 
-	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'updateSignal', (data) => {
+	const onWsSignal = (data) => {
 		if (!data) return;
 		const payload = (data.responseData !== undefined) ? data.responseData : data;
-		PmCb.ingestSignalUpdate(payload, 'updateSignal');
-	});
-
-	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'all', (data) => {
-		if (!data || data.requestMethod === 'updateSignal') return;
-		const payload = (data.responseData !== undefined) ? data.responseData : data;
 		PmCb.ingestSignalUpdate(payload, data.requestMethod || 'updateSignal');
-	});
+	};
+	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundSignalsService', onWsSignal);
+	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundSignalService', onWsSignal);
 
 	fh.proxy.addHandler('GuildBattlegroundSignalsService', 'all', (data, postData) => {
-		const mth = data && data.requestMethod;
-		if (data && data.responseData !== undefined && typeof data.responseData === 'object' && data.responseData !== null) {
-			if ('signal' in data.responseData || 'provinceId' in data.responseData || Array.isArray(data.responseData) || Array.isArray(data.responseData.signals)) {
-				PmCb.ingestSignalUpdate(data.responseData, mth);
-				return;
-			}
-		}
-		const reqList = Array.isArray(postData) ? postData : (postData ? [postData] : []);
-		const req = reqList.find((r) => r && r.requestClass === 'GuildBattlegroundSignalsService') || reqList[0];
-		if (req && Array.isArray(req.requestData)) {
-			const [provId, sig] = req.requestData;
-			PmCb.ingestSignalUpdate({ provinceId: Number(provId ?? 0) || 0, signal: sig || '' }, req.requestMethod || mth);
-		}
+		PmCb.handleSignalsHttpEvent(data, postData);
+	});
+	fh.proxy.addHandler('GuildBattlegroundSignalService', 'all', (data, postData) => {
+		PmCb.handleSignalsHttpEvent(data, postData);
 	});
 
 	fh.proxy.addHandler('ExceptionService', 'all', () => {
