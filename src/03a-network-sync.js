@@ -485,7 +485,13 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 	if (!PmCb.state.armed || PmCb.state.activeMap !== 'gg') return;
 
 	if (!PmCb.settings.ignoreLimits && PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
-		PmCb.disarmWithStop(`OSLABENI_${PmCb.state.attrition}`);
+		if (PmCb.settings.autoBuildCamps) {
+			if (PmCb.state.phase !== 'CLOSING' && PmCb.state.phase !== 'BUILD') {
+				PmCb.triggerCloseAndNext(`OSLABENI_${PmCb.state.attrition}`);
+			}
+		} else {
+			PmCb.disarmWithStop(`OSLABENI_${PmCb.state.attrition}`);
+		}
 		return;
 	}
 
@@ -700,6 +706,18 @@ PmCb.attachProxyHooks = function () {
 				}
 
 				PmCb.state.consecutiveLosses = 0;
+
+				if (PmCb.state.armed && !PmCb.settings.ignoreLimits && PmCb.state.attrition !== null && PmCb.state.attrition >= PmCb.settings.maxAttrition) {
+					if (PmCb.settings.autoBuildCamps) {
+						PmCb.triggerCloseAndNext(`OSLABENI_${PmCb.state.attrition}`);
+					} else {
+						PmCb.disarmWithStop(
+							`OSLABENI_${PmCb.state.attrition}`,
+							`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
+						);
+					}
+					return;
+				}
 
 				if (PmCb.state.armed && foughtPid !== null) {
 					if (PmCb.state.phase === 'CLOSING') return;

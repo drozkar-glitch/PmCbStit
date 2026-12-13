@@ -20,6 +20,12 @@ PmCb.nowSecForAutopilot = function () {
 	return (typeof PmCb.getAccurateNowSec === 'function') ? PmCb.getAccurateNowSec() : PmCb.getGameNowSec();
 };
 
+PmCb.isOverAttritionLimit = function () {
+	return !PmCb.settings.ignoreLimits &&
+		PmCb.state.attrition !== null &&
+		PmCb.state.attrition >= PmCb.settings.maxAttrition;
+};
+
 PmCb.isAdjacentToOwn = function (provId) {
 	const ownId = PmCb.state.ownParticipantId;
 	if (ownId === null || ownId === undefined) return false;
@@ -231,8 +237,21 @@ PmCb.toggleAutoBuildCamps = function () {
 	PmCb.playTone('calib');
 	if (PmCb.settings.autoBuildCamps) {
 		PmCb.state.buildCheckedUntil = {};
+		if (PmCb.state.phase === 'STOPPED' && String(PmCb.state.stopReason).startsWith('OSLABENI')) {
+			PmCb.state.armed = true;
+			PmCb.state.userPaused = false;
+			PmCb.state.stopReason = '';
+			PmCb.state.phase = 'SCANNING';
+		}
 	} else if (PmCb.state.phase === 'BUILD') {
-		PmCb.finishActiveBuild('OBLEHY_VYP');
+		if (PmCb.isOverAttritionLimit()) {
+			PmCb.disarmWithStop(
+				`OSLABENI_${PmCb.state.attrition}`,
+				`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
+			);
+		} else {
+			PmCb.finishActiveBuild('OBLEHY_VYP');
+		}
 		return;
 	}
 	PmCb.evaluateAutopilot();
@@ -255,7 +274,7 @@ PmCb.triggerCloseAndNext = function (reason) {
 	PmCb.playTone('next');
 
 	const hasCalib = Boolean(PmCb.getMapCalibration(PmCb.state.mapId));
-	const watched = hasCalib ? PmCb.getWatchedTargets() : [];
+	const watched = (hasCalib && !PmCb.isOverAttritionLimit()) ? PmCb.getWatchedTargets() : [];
 	const immediateNext = watched.find((t) =>
 		t.eligibleNow ||
 		(!t.unlocked &&
@@ -275,8 +294,10 @@ PmCb.triggerCloseAndNext = function (reason) {
 
 	PmCb.state.phase = 'CLOSING';
 	PmCb.state.nextCooldownUntil = Date.now() + PmCb.CLOSE_COOLDOWN_MS;
-	const modeNote = PmCb.settings.fightUnmarked ? 'další terč / otevřený sektor' : 'další terč 🎯';
-	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okna a hledám ${modeNote}`;
+	const modeNote = PmCb.isOverAttritionLimit()
+		? 'režim kontroly oblehů 🏰'
+		: (PmCb.settings.fightUnmarked ? 'další terč / otevřený sektor' : 'další terč 🎯');
+	PmCb.state.statusText = `Sektor ukončen (${reason}) — zavírám okna a přecházím na ${modeNote}`;
 	PmCb.setTitleCommand(`NEXT:${reason}`);
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 };
@@ -366,7 +387,9 @@ PmCb.toggleArmed = function (forceState) {
 	PmCb.state.consecutiveLosses = 0;
 	PmCb.state.misclickCount = 0;
 
-	const recentPreview = PmCb.state.lastPreviewProvinceId !== null && (Date.now() - PmCb.state.lastPreviewAt) < 25000;
+	const recentPreview = !PmCb.isOverAttritionLimit() &&
+		PmCb.state.lastPreviewProvinceId !== null &&
+		(Date.now() - PmCb.state.lastPreviewAt) < 25000;
 	if (recentPreview) {
 		const pid = PmCb.state.lastPreviewProvinceId;
 		const chk = PmCb.checkProvinceEligibility(pid, null, { allowWithoutFocus: true });
@@ -386,6 +409,39 @@ PmCb.toggleArmed = function (forceState) {
 	PmCb.state.phase = 'SCANNING';
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+};
+
+PmCb.runBuildStepOrFinish = function (nowMs, prefixTxt) {
+	const bPid = PmCb.state.activeBuildTargetId;
+	const bProv = (bPid !== null && bPid !== undefined) ? PmCb.state.provinces[bPid] : null;
+	const bWant = Math.min(PmCb.CAMP_MAX_SLOTS, Number(bProv?.totalBuildingSlots) || 0);
+	const bUsed = Number(bProv?.usedBuildingSlots) || 0;
+	const bPos = bProv ? PmCb.resolveSectorScreenTarget(PmCb.state.mapId, bProv.id) : null;
+
+	if (!bProv || bProv.ownerId !== PmCb.state.ownParticipantId || bWant <= 0 || bUsed >= bWant || !bPos || !bPos.ok) {
+		PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
+		PmCb.finishActiveBuild('OBLEH_HOTOV');
+		return;
+	}
+	if ((nowMs - (PmCb.state.buildStartedAt || 0)) >= PmCb.BUILD_WINDOW_MS) {
+		PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
+		PmCb.finishActiveBuild('OBLEH_ZKONTROLOVAN');
+		return;
+	}
+	const needClicks = Math.max(1, bWant - bUsed);
+	PmCb.state.statusText = `${prefixTxt}Stavím Polní tábor: ${bProv.short} (${bUsed}/${bWant} → doraz ${bPos.stopCode})`;
+	PmCb.setTitleCommand(`BUILD:${bProv.id}:${bPos.stopCode}:${bPos.screenX}:${bPos.screenY}:${needClicks}`);
+};
+
+PmCb.startNextCampBuild = function (cand, nowMs, prefixTxt) {
+	PmCb.state.phase = 'BUILD';
+	PmCb.state.activeTargetId = null;
+	PmCb.state.activeBuildTargetId = cand.id;
+	PmCb.state.buildStartedAt = nowMs;
+	PmCb.state.lastAutoActionAt = nowMs;
+	PmCb.state.currentCameraStop = cand.pos.stopCode;
+	PmCb.state.statusText = `${prefixTxt}Stavím Polní tábor: ${cand.short} (${cand.usedSlots}/${cand.wantSlots} → doraz ${cand.pos.stopCode})`;
+	PmCb.setTitleCommand(`BUILD:${cand.id}:${cand.pos.stopCode}:${cand.pos.screenX}:${cand.pos.screenY}:${cand.needClicks}`);
 };
 
 PmCb.evaluateAutopilot = function () {
@@ -412,23 +468,68 @@ PmCb.evaluateAutopilot = function () {
 		return;
 	}
 
-	if (!PmCb.settings.ignoreLimits) {
-		if (PmCb.state.attrition === null) {
-			PmCb.state.statusText = 'Čekám na oslabení ze serveru (nebo klikni na odznak Oslabení)';
-			PmCb.setTitleCommand('WAIT:OSLABENI_NEZNAME');
-			return;
-		}
-		if (PmCb.state.attrition >= PmCb.settings.maxAttrition) {
-			PmCb.disarmWithStop(
-				`OSLABENI_${PmCb.state.attrition}`,
-				`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
-			);
-			return;
-		}
+	if (!PmCb.settings.ignoreLimits && PmCb.state.attrition === null) {
+		PmCb.state.statusText = 'Čekám na oslabení ze serveru (nebo klikni na odznak Oslabení)';
+		PmCb.setTitleCommand('WAIT:OSLABENI_NEZNAME');
+		return;
+	}
+
+	const overAttrition = PmCb.isOverAttritionLimit();
+	if (overAttrition && !PmCb.settings.autoBuildCamps) {
+		PmCb.disarmWithStop(
+			`OSLABENI_${PmCb.state.attrition}`,
+			`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
+		);
+		return;
 	}
 
 	const nowMs = Date.now();
 	const nowSec = PmCb.nowSecForAutopilot();
+
+	if (overAttrition) {
+		if (
+			PmCb.state.phase === 'FIGHT' ||
+			PmCb.state.phase === 'OPEN' ||
+			PmCb.state.phase === 'PREP' ||
+			PmCb.state.activeTargetId !== null ||
+			PmCb.state.pendingManualDetect
+		) {
+			PmCb.triggerCloseAndNext(`OSLABENI_${PmCb.state.attrition}`);
+			return;
+		}
+
+		if (PmCb.state.phase === 'CLOSING') {
+			if (nowMs < PmCb.state.nextCooldownUntil) return;
+			PmCb.state.phase = 'SCANNING';
+		}
+
+		const calibOnly = PmCb.getMapCalibration(PmCb.state.mapId);
+		if (!calibOnly) {
+			const mName = PmCb.MAP_LABELS[PmCb.state.mapId] || PmCb.state.mapId;
+			PmCb.state.statusText = `🛡️ Limit osl. (${PmCb.state.attrition}/${PmCb.settings.maxAttrition}) — pro oblehy chybí kalibrace (${mName})`;
+			PmCb.setTitleCommand('IDLE:CHYBI_KALIBRACE');
+			return;
+		}
+
+		const limPrefix = `🏰 Limit osl. (${PmCb.state.attrition}/${PmCb.settings.maxAttrition}) • `;
+		if (PmCb.state.phase === 'BUILD') {
+			PmCb.runBuildStepOrFinish(nowMs, limPrefix);
+			return;
+		}
+
+		const buildCandOnly = PmCb.getCampBuildCandidates(nowMs)[0];
+		if (buildCandOnly) {
+			PmCb.startNextCampBuild(buildCandOnly, nowMs, limPrefix);
+			return;
+		}
+
+		PmCb.state.phase = 'SCANNING';
+		PmCb.state.activeTargetId = null;
+		PmCb.state.activeBuildTargetId = null;
+		PmCb.state.statusText = `🛡️ Limit oslabení (${PmCb.state.attrition}/${PmCb.settings.maxAttrition}) — boje zastaveny, 🏰 hlídám jen oblehy`;
+		PmCb.setTitleCommand('IDLE:JEN_OBLEHY');
+		return;
+	}
 
 	if (PmCb.state.phase === 'CLOSING') {
 		if (nowMs < PmCb.state.nextCooldownUntil) return;
@@ -575,39 +676,14 @@ PmCb.evaluateAutopilot = function () {
 			PmCb.finishActiveBuild('PREDNOST_BOJE');
 			return;
 		}
-		const bPid = PmCb.state.activeBuildTargetId;
-		const bProv = (bPid !== null && bPid !== undefined) ? PmCb.state.provinces[bPid] : null;
-		const bWant = Math.min(PmCb.CAMP_MAX_SLOTS, Number(bProv?.totalBuildingSlots) || 0);
-		const bUsed = Number(bProv?.usedBuildingSlots) || 0;
-		const bPos = bProv ? PmCb.resolveSectorScreenTarget(PmCb.state.mapId, bProv.id) : null;
-
-		if (!bProv || bProv.ownerId !== PmCb.state.ownParticipantId || bWant <= 0 || bUsed >= bWant || !bPos || !bPos.ok) {
-			PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
-			PmCb.finishActiveBuild('OBLEH_HOTOV');
-			return;
-		}
-		if ((nowMs - (PmCb.state.buildStartedAt || 0)) >= PmCb.BUILD_WINDOW_MS) {
-			PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
-			PmCb.finishActiveBuild('OBLEH_ZKONTROLOVAN');
-			return;
-		}
-		const needClicks = Math.max(1, bWant - bUsed);
-		PmCb.state.statusText = `🏰 Stavím Polní tábor: ${bProv.short} (${bUsed}/${bWant} → doraz ${bPos.stopCode})`;
-		PmCb.setTitleCommand(`BUILD:${bProv.id}:${bPos.stopCode}:${bPos.screenX}:${bPos.screenY}:${needClicks}`);
+		PmCb.runBuildStepOrFinish(nowMs, '🏰 ');
 		return;
 	}
 
 	if (PmCb.settings.autoBuildCamps && (!soonestFightLock || soonestFightLock.remainingSec >= PmCb.BUILD_MIN_IDLE_SEC)) {
 		const buildCand = PmCb.getCampBuildCandidates(nowMs)[0];
 		if (buildCand) {
-			PmCb.state.phase = 'BUILD';
-			PmCb.state.activeTargetId = null;
-			PmCb.state.activeBuildTargetId = buildCand.id;
-			PmCb.state.buildStartedAt = nowMs;
-			PmCb.state.lastAutoActionAt = nowMs;
-			PmCb.state.currentCameraStop = buildCand.pos.stopCode;
-			PmCb.state.statusText = `🏰 Stavím Polní tábor: ${buildCand.short} (${buildCand.usedSlots}/${buildCand.wantSlots} → doraz ${buildCand.pos.stopCode})`;
-			PmCb.setTitleCommand(`BUILD:${buildCand.id}:${buildCand.pos.stopCode}:${buildCand.pos.screenX}:${buildCand.pos.screenY}:${buildCand.needClicks}`);
+			PmCb.startNextCampBuild(buildCand, nowMs, '🏰 ');
 			return;
 		}
 	}
