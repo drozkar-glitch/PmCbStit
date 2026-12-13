@@ -180,8 +180,6 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 			if (!PmCb.settings.respectIgnore || nSig !== 'ignore') nonIgnoredEnemyCount += 1;
 		}
 
-		if (enemyCount === 0 || nonIgnoredEnemyCount === 0) continue;
-
 		const pos = PmCb.resolveSectorScreenTarget(mapId, prov.id);
 		if (!pos.ok || !pos.safe) continue;
 
@@ -192,6 +190,7 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 			wantSlots,
 			usedSlots,
 			needClicks: Math.max(1, wantSlots - usedSlots),
+			enemyCount,
 			focusCount,
 			nonIgnoredEnemyCount,
 			pos
@@ -203,7 +202,13 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 		const bf = b.focusCount > 0;
 		if (af !== bf) return af ? -1 : 1;
 		if (a.focusCount !== b.focusCount) return b.focusCount - a.focusCount;
+		const an = a.nonIgnoredEnemyCount > 0;
+		const bn = b.nonIgnoredEnemyCount > 0;
+		if (an !== bn) return an ? -1 : 1;
 		if (a.nonIgnoredEnemyCount !== b.nonIgnoredEnemyCount) return b.nonIgnoredEnemyCount - a.nonIgnoredEnemyCount;
+		const ae = a.enemyCount > 0;
+		const be = b.enemyCount > 0;
+		if (ae !== be) return ae ? -1 : 1;
 		if (a.totalSlots !== b.totalSlots) return b.totalSlots - a.totalSlots;
 		return a.id - b.id;
 	});
