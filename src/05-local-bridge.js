@@ -1,0 +1,275 @@
+// STAVITEL_JS_APP: PmCbStit
+// STAVITEL_JS_OUT: pm-cb-stit.js
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
+PmCb.BRIDGE_PORT = 17580;
+PmCb.BRIDGE_BASE_URL = `http://127.0.0.1:${PmCb.BRIDGE_PORT}`;
+PmCb.bridgeState = {
+	connected: false,
+	inFlight: false,
+	failCount: 0,
+	useJsonpFallback: false,
+	lastSentCmd: '',
+	lastSyncAt: 0,
+	pcAutoToggle: false
+};
+
+if (typeof PmCb.setTitleCommand === 'function' && !PmCb._titleHookedForBridge) {
+	PmCb._titleHookedForBridge = true;
+	const origSetTitleCmd = PmCb.setTitleCommand;
+	PmCb.setTitleCommand = function (cmdStr) {
+		const prevCmd = PmCb.state ? PmCb.state.lastTitleCmd : '';
+		if (PmCb.state) PmCb.state.lastTitleCmd = String(cmdStr || '');
+		const out = origSetTitleCmd.apply(this, arguments);
+		if (cmdStr && cmdStr !== prevCmd && typeof PmCb.syncLocalDispecer === 'function') {
+			PmCb.syncLocalDispecer(true);
+		}
+		return out;
+	};
+}
+
+if (typeof PmCb.restoreCleanTitle === 'function' && !PmCb._cleanTitleHookedForBridge) {
+	PmCb._cleanTitleHookedForBridge = true;
+	const origRestoreTitle = PmCb.restoreCleanTitle;
+	PmCb.restoreCleanTitle = function () {
+		if (PmCb.state) PmCb.state.lastTitleCmd = 'WAIT:MIMO_CB';
+		return origRestoreTitle.apply(this, arguments);
+	};
+}
+
+PmCb.readCurrentBridgeCmd = function () {
+	const m = String(document.title || '').match(/\[CB:([^\]]+)\]/);
+	if (m && m[1]) return m[1];
+	if (PmCb.state && PmCb.state.activeMap !== 'gg') return 'WAIT:MIMO_CB';
+	return (PmCb.state && PmCb.state.lastTitleCmd) ? PmCb.state.lastTitleCmd : 'IDLE';
+};
+
+PmCb.buildDispecerPayload = function () {
+	const st = PmCb.state || {};
+	const cfg = PmCb.settings || {};
+	const cmd = PmCb.readCurrentBridgeCmd();
+
+	let watched = [];
+	if (st.activeMap === 'gg' && typeof PmCb.getWatchedTargets === 'function') {
+		try {
+			watched = PmCb.getWatchedTargets();
+		} catch (_) {
+			watched = [];
+		}
+	}
+
+	let nextUnlockEpochSec = 0;
+	const soonestLocked = watched.find((t) =>
+		!t.unlocked &&
+		t.adjacent &&
+		(t.isFocus || cfg.fightUnmarked) &&
+		(cfg.ignoreLimits || t.penalty <= cfg.maxPenalty) &&
+		t.remainingSec > 0
+	);
+	if (soonestLocked) {
+		nextUnlockEpochSec = (Date.now() / 1000) + Number(soonestLocked.remainingSec);
+	}
+
+	let seasonRemainingTxt = '';
+	if (typeof PmCb.getSeasonTimingInfo === 'function' && typeof PmCb.formatSeasonRemaining === 'function') {
+		const sInfo = st.seasonTiming || PmCb.getSeasonTimingInfo();
+		if (sInfo && sInfo.remainingSec) {
+			seasonRemainingTxt = PmCb.formatSeasonRemaining(sInfo.remainingSec);
+		}
+	}
+
+	const topTargets = watched.slice(0, 6).map((t) => ({
+		id: t.id,
+		short: t.short,
+		isFocus: Boolean(t.isFocus),
+		penalty: t.penalty,
+		unlocked: Boolean(t.unlocked),
+		label: t.unlocked
+			? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO')
+			: ((typeof PmCb.formatCountdown === 'function') ? PmCb.formatCountdown(t.remainingSec) : `${Math.ceil(t.remainingSec)}s`)
+	}));
+
+	return {
+		cmd,
+		armed: Boolean(st.armed),
+		phase: st.phase || 'IDLE',
+		activeMap: st.activeMap || 'main',
+		mapId: st.mapId || '',
+		worldLetter: PmCb.worldInfo?.letter || '',
+		worldLabel: PmCb.worldInfo?.label || '',
+		worldUrl: `${location.origin}${location.pathname}`,
+		attrition: st.attrition,
+		activeTrial: st.activeTrial,
+		maxAttrition: cfg.maxAttrition,
+		maxPenalty: cfg.maxPenalty,
+		stopMargin: cfg.stopMargin,
+		maxConsecutiveLosses: cfg.maxConsecutiveLosses,
+		fightUnmarked: Boolean(cfg.fightUnmarked),
+		ignoreLimits: Boolean(cfg.ignoreLimits),
+		autoBuildCamps: Boolean(cfg.autoBuildCamps),
+		campCutoffActive: Boolean(st.campCutoffActive),
+		seasonRemainingTxt,
+		sessionFights: st.sessionFights || 0,
+		sessionLosses: st.sessionLosses || 0,
+		sessionCampsBuilt: st.sessionCampsBuilt || 0,
+		statusText: st.statusText || '',
+		nextUnlockEpochSec,
+		targets: topTargets
+	};
+};
+
+PmCb.applyDispecerPatch = function (patch) {
+	if (!patch || typeof patch !== 'object') return;
+	if (typeof patch.pcAutoToggle === 'boolean') {
+		PmCb.bridgeState.pcAutoToggle = patch.pcAutoToggle;
+	}
+
+	let dirty = false;
+
+	if (typeof patch.maxPenalty === 'number' && Number.isFinite(patch.maxPenalty)) {
+		PmCb.settings.maxPenalty = Math.max(0, Math.min(100, Math.round(patch.maxPenalty)));
+		dirty = true;
+	}
+	if (typeof patch.maxAttrition === 'number' && Number.isFinite(patch.maxAttrition)) {
+		PmCb.settings.maxAttrition = Math.max(1, Math.min(5000, Math.round(patch.maxAttrition)));
+		if (
+			PmCb.state.phase === 'STOPPED' &&
+			String(PmCb.state.stopReason || '').startsWith('OSLABENI') &&
+			(PmCb.state.attrition === null || PmCb.state.attrition < PmCb.settings.maxAttrition || PmCb.settings.autoBuildCamps)
+		) {
+			PmCb.state.armed = true;
+			PmCb.state.userPaused = false;
+			PmCb.state.stopReason = '';
+			PmCb.state.phase = 'SCANNING';
+		}
+		dirty = true;
+	}
+	if (typeof patch.stopMargin === 'number' && Number.isFinite(patch.stopMargin)) {
+		PmCb.settings.stopMargin = Math.max(0, Math.min(100, Math.round(patch.stopMargin)));
+		dirty = true;
+	}
+
+	if (typeof patch.fightUnmarked === 'boolean' && patch.fightUnmarked !== Boolean(PmCb.settings.fightUnmarked)) {
+		if (typeof PmCb.toggleFightUnmarked === 'function') PmCb.toggleFightUnmarked();
+		else { PmCb.settings.fightUnmarked = patch.fightUnmarked; dirty = true; }
+	}
+	if (typeof patch.ignoreLimits === 'boolean' && patch.ignoreLimits !== Boolean(PmCb.settings.ignoreLimits)) {
+		if (typeof PmCb.toggleIgnoreLimits === 'function') PmCb.toggleIgnoreLimits();
+		else { PmCb.settings.ignoreLimits = patch.ignoreLimits; dirty = true; }
+	}
+	if (typeof patch.autoBuildCamps === 'boolean' && patch.autoBuildCamps !== Boolean(PmCb.settings.autoBuildCamps)) {
+		if (typeof PmCb.toggleAutoBuildCamps === 'function') PmCb.toggleAutoBuildCamps();
+		else { PmCb.settings.autoBuildCamps = patch.autoBuildCamps; dirty = true; }
+	}
+	if (typeof patch.armed === 'boolean' && patch.armed !== Boolean(PmCb.state.armed)) {
+		if (typeof PmCb.toggleArmed === 'function') PmCb.toggleArmed(patch.armed);
+	}
+
+	if (dirty) {
+		if (typeof PmCb.saveSettings === 'function') PmCb.saveSettings();
+		if (typeof PmCb.evaluateAutopilot === 'function') PmCb.evaluateAutopilot();
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	}
+};
+
+PmCb.encodeBase64UrlUtf8 = function (str) {
+	const bytes = new TextEncoder().encode(str);
+	let bin = '';
+	for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+	return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+PmCb.sendTelemetryViaJsonp = function (payload) {
+	return new Promise((resolve, reject) => {
+		const cbName = '__PmCbBridgeJsonpCb';
+		let done = false;
+		const script = document.createElement('script');
+		const timer = setTimeout(() => {
+			if (done) return;
+			done = true;
+			script.remove();
+			reject(new Error('timeout'));
+		}, 1200);
+
+		window[cbName] = (res) => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			script.remove();
+			resolve(res);
+		};
+
+		const b64 = PmCb.encodeBase64UrlUtf8(JSON.stringify(payload));
+		script.src = `${PmCb.BRIDGE_BASE_URL}/api/ping?d=${b64}&cb=${cbName}&t=${Date.now()}`;
+		script.onerror = () => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			script.remove();
+			reject(new Error('jsonp_err'));
+		};
+		(document.head || document.documentElement).appendChild(script);
+	});
+};
+
+PmCb.syncLocalDispecer = async function (urgent) {
+	const bs = PmCb.bridgeState;
+	if (bs.inFlight) return;
+	const now = Date.now();
+	if (!urgent && bs.failCount >= 5 && (now - bs.lastSyncAt) < 2200) return;
+
+	bs.inFlight = true;
+	bs.lastSyncAt = now;
+	const payload = PmCb.buildDispecerPayload();
+	bs.lastSentCmd = payload.cmd;
+
+	try {
+		let data = null;
+		if (!bs.useJsonpFallback) {
+			const ctrl = new AbortController();
+			const tId = setTimeout(() => ctrl.abort(), 1100);
+			try {
+				const resp = await fetch(`${PmCb.BRIDGE_BASE_URL}/api/telemetry`, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify(payload),
+					mode: 'cors',
+					cache: 'no-store',
+					signal: ctrl.signal
+				});
+				data = await resp.json();
+			} finally {
+				clearTimeout(tId);
+			}
+		} else {
+			data = await PmCb.sendTelemetryViaJsonp(payload);
+			if (bs.failCount === 0 && Math.random() < 0.08) bs.useJsonpFallback = false;
+		}
+
+		bs.connected = true;
+		bs.failCount = 0;
+		if (data && data.patch) PmCb.applyDispecerPatch(data.patch);
+	} catch (_) {
+		bs.connected = false;
+		bs.failCount += 1;
+		if (bs.failCount === 2) {
+			bs.useJsonpFallback = !bs.useJsonpFallback;
+		}
+	} finally {
+		bs.inFlight = false;
+	}
+};
+
+PmCb.bootLocalBridge = function () {
+	if (PmCb._bridgeBooted) return;
+	PmCb._bridgeBooted = true;
+	setInterval(() => {
+		const curCmd = PmCb.readCurrentBridgeCmd();
+		const urgent = curCmd !== PmCb.bridgeState.lastSentCmd;
+		PmCb.syncLocalDispecer(urgent);
+	}, 380);
+	setTimeout(() => PmCb.syncLocalDispecer(true), 300);
+};
+
+PmCb.bootLocalBridge();
