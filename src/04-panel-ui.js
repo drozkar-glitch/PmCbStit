@@ -331,7 +331,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	if (sndBtn) sndBtn.textContent = PmCb.settings.soundEnabled ? '🔊' : '🔇';
 	if (minBtn) minBtn.textContent = PmCb.settings.panelMinimized ? '▢' : '—';
 
-	const isActivePhase = (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'PREP');
+	const isActivePhase = (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'PREP' || PmCb.state.phase === 'BUILD');
 	let dotCls = 'pmcb-dot';
 	if (PmCb.state.phase === 'STOPPED') dotCls += ' err';
 	else if (PmCb.state.armed && PmCb.settings.ignoreLimits && isActivePhase) dotCls += ' inf';
@@ -358,19 +358,21 @@ PmCb.renderPanel = function (forceRebuild) {
 	const targets = PmCb.getWatchedTargets().slice(0, 6);
 	const unl = PmCb.settings.ignoreLimits;
 	const allOpen = PmCb.settings.fightUnmarked;
+	const autoCamps = Boolean(PmCb.settings.autoBuildCamps);
 
 	const structSig = JSON.stringify({
 		w: wiz.active ? wiz.step : 0,
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
-		act: PmCb.state.activeTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, tr: PmCb.state.activeTrial,
+		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
+		unl: unl, ao: allOpen, ac: autoCamps, tr: PmCb.state.activeTrial,
 		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
-	const fightsLabel = PmCb.state.sessionLosses > 0
+	const campsTxt = (PmCb.state.sessionCampsBuilt || 0) > 0 ? ` • 🏰 ${PmCb.state.sessionCampsBuilt}` : '';
+	const fightsLabel = (PmCb.state.sessionLosses > 0
 		? `Bojů: ${PmCb.state.sessionFights} (prohry ${PmCb.state.consecutiveLosses}/${PmCb.settings.maxConsecutiveLosses})`
-		: `Bojů: ${PmCb.state.sessionFights}`;
+		: `Bojů: ${PmCb.state.sessionFights}`) + campsTxt;
 
 	if (!forceRebuild && structSig === PmCb.lastStructSig) {
 		const stEl = document.getElementById('pmcb-live-status');
@@ -436,6 +438,8 @@ PmCb.renderPanel = function (forceRebuild) {
 				</div>`;
 		}).join('');
 
+	const campStyle = autoCamps ? 'border-color:#f59e0b;color:#fde68a;background:rgba(217,119,6,0.22);' : '';
+
 	body.innerHTML = `
 		<div class="pmcb-row">
 			<span class="${bp.cls}" id="pmcb-att-badge" style="cursor:pointer" title="Klikni pro ruční úpravu oslabení">${bp.text}</span>
@@ -455,6 +459,9 @@ PmCb.renderPanel = function (forceRebuild) {
 		</button>
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
+		</button>
+		<button class="pmcb-btn pmcb-btn-mode${autoCamps ? ' active' : ''}" id="pmcb-btn-camps" style="${campStyle}" title="Ve volném čase (mimo boje a přípravu) zkontroluje vlastní sektory na frontě a dostaví Polní tábor (-40 %) max. do 2 polí bez diamantů">
+			${autoCamps ? '🏰 Oblehy: POLNÍ TÁBOR ZAP (max 2 pole)' : '🏰 Oblehy: VYPNUTO (nestaví budovy)'}
 		</button>
 		<div class="pmcb-card">
 			<div class="pmcb-row${dimCls}"><span>Max. postih sektoru (%):</span><input type="number" class="pmcb-input" id="pmcb-in-pen" min="0" max="100" step="5" value="${PmCb.settings.maxPenalty}"></div>
@@ -480,6 +487,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	document.getElementById('pmcb-btn-cal-paste').onclick = () => PmCb.handlePasteCalib();
 	document.getElementById('pmcb-btn-mode').onclick = () => PmCb.toggleFightUnmarked();
 	document.getElementById('pmcb-btn-unl').onclick = () => PmCb.toggleIgnoreLimits();
+	document.getElementById('pmcb-btn-camps').onclick = () => PmCb.toggleAutoBuildCamps();
 
 	document.getElementById('pmcb-in-pen').onchange = (e) => {
 		PmCb.settings.maxPenalty = Math.max(0, Math.min(100, Number(e.target.value) || 20));

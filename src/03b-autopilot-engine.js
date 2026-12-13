@@ -10,6 +10,12 @@ PmCb.LOSS_COOLDOWN_MS = 650;
 PmCb.FIGHT_IDLE_RESET_MS = 9500;
 PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
 
+PmCb.CAMP_MAX_SLOTS = 2;
+PmCb.BUILD_MIN_IDLE_SEC = 24.0;
+PmCb.BUILD_ABORT_SEC = 15.0;
+PmCb.BUILD_WINDOW_MS = 6500;
+PmCb.BUILD_RETRY_COOLDOWN_MS = 240000;
+
 PmCb.nowSecForAutopilot = function () {
 	return (typeof PmCb.getAccurateNowSec === 'function') ? PmCb.getAccurateNowSec() : PmCb.getGameNowSec();
 };
@@ -143,6 +149,91 @@ PmCb.getWatchedTargets = function () {
 	return items;
 };
 
+PmCb.getCampBuildCandidates = function (nowMs) {
+	const ownId = PmCb.state.ownParticipantId;
+	const mapId = PmCb.state.mapId;
+	if (ownId === null || ownId === undefined || !mapId) return [];
+	const tNow = nowMs || Date.now();
+	const cooldowns = PmCb.state.buildCheckedUntil || {};
+	const list = [];
+
+	for (const prov of Object.values(PmCb.state.provinces)) {
+		if (!prov || prov.isSpawnSpot || prov.ownerId !== ownId) continue;
+		const totalSlots = Number(prov.totalBuildingSlots) || 0;
+		const wantSlots = Math.min(PmCb.CAMP_MAX_SLOTS, totalSlots);
+		const usedSlots = Number(prov.usedBuildingSlots) || 0;
+		if (wantSlots <= 0 || usedSlots >= wantSlots) continue;
+		if (cooldowns[prov.id] && tNow < cooldowns[prov.id]) continue;
+
+		const meta = PmCb.getSectorMeta(mapId, prov.id);
+		if (!meta || !Array.isArray(meta.connections)) continue;
+
+		let enemyCount = 0;
+		let focusCount = 0;
+		let nonIgnoredEnemyCount = 0;
+		for (const nid of meta.connections) {
+			const nProv = PmCb.state.provinces[nid];
+			if (!nProv || nProv.isSpawnSpot || nProv.ownerId === ownId) continue;
+			enemyCount += 1;
+			const nSig = PmCb.state.signals[nid] || null;
+			if (nSig === 'focus') focusCount += 1;
+			if (!PmCb.settings.respectIgnore || nSig !== 'ignore') nonIgnoredEnemyCount += 1;
+		}
+
+		if (enemyCount === 0 || nonIgnoredEnemyCount === 0) continue;
+
+		const pos = PmCb.resolveSectorScreenTarget(mapId, prov.id);
+		if (!pos.ok || !pos.safe) continue;
+
+		list.push({
+			id: prov.id,
+			short: prov.short,
+			totalSlots,
+			wantSlots,
+			usedSlots,
+			needClicks: Math.max(1, wantSlots - usedSlots),
+			focusCount,
+			nonIgnoredEnemyCount,
+			pos
+		});
+	}
+
+	list.sort((a, b) => {
+		const af = a.focusCount > 0;
+		const bf = b.focusCount > 0;
+		if (af !== bf) return af ? -1 : 1;
+		if (a.focusCount !== b.focusCount) return b.focusCount - a.focusCount;
+		if (a.nonIgnoredEnemyCount !== b.nonIgnoredEnemyCount) return b.nonIgnoredEnemyCount - a.nonIgnoredEnemyCount;
+		if (a.totalSlots !== b.totalSlots) return b.totalSlots - a.totalSlots;
+		return a.id - b.id;
+	});
+	return list;
+};
+
+PmCb.finishActiveBuild = function (reason) {
+	PmCb.state.activeBuildTargetId = null;
+	PmCb.state.buildStartedAt = 0;
+	PmCb.state.lastAutoActionAt = Date.now();
+	PmCb.state.phase = 'CLOSING';
+	PmCb.state.nextCooldownUntil = Date.now() + 260;
+	PmCb.setTitleCommand(`NEXT:${reason || 'OBLEH'}`);
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+};
+
+PmCb.toggleAutoBuildCamps = function () {
+	PmCb.settings.autoBuildCamps = !PmCb.settings.autoBuildCamps;
+	PmCb.saveSettings();
+	PmCb.playTone('calib');
+	if (PmCb.settings.autoBuildCamps) {
+		PmCb.state.buildCheckedUntil = {};
+	} else if (PmCb.state.phase === 'BUILD') {
+		PmCb.finishActiveBuild('OBLEHY_VYP');
+		return;
+	}
+	PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+};
+
 PmCb.triggerCloseAndNext = function (reason) {
 	const closedPid = PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId;
 	if (closedPid !== null && closedPid !== undefined) {
@@ -150,6 +241,8 @@ PmCb.triggerCloseAndNext = function (reason) {
 		PmCb.state.lastClosedAt = Date.now();
 	}
 	PmCb.state.activeTargetId = null;
+	PmCb.state.activeBuildTargetId = null;
+	PmCb.state.buildStartedAt = 0;
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.manualProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
@@ -187,6 +280,8 @@ PmCb.triggerRecoverAfterLoss = function (curLoss, maxLoss) {
 	const keepManual = PmCb.state.manualProvinceId;
 	PmCb.state.phase = 'CLOSING';
 	PmCb.state.activeTargetId = null;
+	PmCb.state.activeBuildTargetId = null;
+	PmCb.state.buildStartedAt = 0;
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
 	PmCb.state.manualProvinceId = keepManual;
@@ -203,6 +298,8 @@ PmCb.disarmWithStop = function (reason, humanMsg) {
 	PmCb.state.userPaused = true;
 	PmCb.state.phase = 'STOPPED';
 	PmCb.state.activeTargetId = null;
+	PmCb.state.activeBuildTargetId = null;
+	PmCb.state.buildStartedAt = 0;
 	PmCb.state.engagedProvinceId = null;
 	PmCb.state.manualProvinceId = null;
 	PmCb.state.pendingManualDetect = false;
@@ -247,6 +344,8 @@ PmCb.toggleArmed = function (forceState) {
 		PmCb.state.userPaused = true;
 		PmCb.state.phase = 'IDLE';
 		PmCb.state.activeTargetId = null;
+		PmCb.state.activeBuildTargetId = null;
+		PmCb.state.buildStartedAt = 0;
 		PmCb.state.engagedProvinceId = null;
 		PmCb.state.manualProvinceId = null;
 		PmCb.state.pendingManualDetect = false;
@@ -413,6 +512,8 @@ PmCb.evaluateAutopilot = function () {
 			PmCb.setTitleCommand('WAIT:CHYBA_POZICE');
 			return;
 		}
+		PmCb.state.activeBuildTargetId = null;
+		PmCb.state.buildStartedAt = 0;
 		const wasPrepped = (PmCb.state.phase === 'PREP' && PmCb.state.activeTargetId === readyTarget.id);
 		const isNewTarget = !wasPrepped && (PmCb.state.activeTargetId !== readyTarget.id || PmCb.state.phase !== 'OPEN');
 		if (PmCb.state.phase !== 'OPEN' || PmCb.state.activeTargetId !== readyTarget.id) {
@@ -442,6 +543,8 @@ PmCb.evaluateAutopilot = function () {
 	if (prepCandidate) {
 		const prepPos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, prepCandidate.id);
 		if (prepPos.ok) {
+			PmCb.state.activeBuildTargetId = null;
+			PmCb.state.buildStartedAt = 0;
 			const isNewPrep = (PmCb.state.phase !== 'PREP' || PmCb.state.activeTargetId !== prepCandidate.id);
 			PmCb.state.phase = 'PREP';
 			PmCb.state.activeTargetId = prepCandidate.id;
@@ -455,8 +558,58 @@ PmCb.evaluateAutopilot = function () {
 		}
 	}
 
+	const soonestFightLock = targets.find((t) =>
+		!t.unlocked &&
+		t.adjacent &&
+		(t.isFocus || PmCb.settings.fightUnmarked) &&
+		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty)
+	);
+
+	if (PmCb.state.phase === 'BUILD') {
+		if (!PmCb.settings.autoBuildCamps || (soonestFightLock && soonestFightLock.remainingSec <= PmCb.BUILD_ABORT_SEC)) {
+			PmCb.finishActiveBuild('PREDNOST_BOJE');
+			return;
+		}
+		const bPid = PmCb.state.activeBuildTargetId;
+		const bProv = (bPid !== null && bPid !== undefined) ? PmCb.state.provinces[bPid] : null;
+		const bWant = Math.min(PmCb.CAMP_MAX_SLOTS, Number(bProv?.totalBuildingSlots) || 0);
+		const bUsed = Number(bProv?.usedBuildingSlots) || 0;
+		const bPos = bProv ? PmCb.resolveSectorScreenTarget(PmCb.state.mapId, bProv.id) : null;
+
+		if (!bProv || bProv.ownerId !== PmCb.state.ownParticipantId || bWant <= 0 || bUsed >= bWant || !bPos || !bPos.ok) {
+			PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
+			PmCb.finishActiveBuild('OBLEH_HOTOV');
+			return;
+		}
+		if ((nowMs - (PmCb.state.buildStartedAt || 0)) >= PmCb.BUILD_WINDOW_MS) {
+			PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
+			PmCb.finishActiveBuild('OBLEH_ZKONTROLOVAN');
+			return;
+		}
+		const needClicks = Math.max(1, bWant - bUsed);
+		PmCb.state.statusText = `🏰 Stavím Polní tábor: ${bProv.short} (${bUsed}/${bWant} → doraz ${bPos.stopCode})`;
+		PmCb.setTitleCommand(`BUILD:${bProv.id}:${bPos.stopCode}:${bPos.screenX}:${bPos.screenY}:${needClicks}`);
+		return;
+	}
+
+	if (PmCb.settings.autoBuildCamps && (!soonestFightLock || soonestFightLock.remainingSec >= PmCb.BUILD_MIN_IDLE_SEC)) {
+		const buildCand = PmCb.getCampBuildCandidates(nowMs)[0];
+		if (buildCand) {
+			PmCb.state.phase = 'BUILD';
+			PmCb.state.activeTargetId = null;
+			PmCb.state.activeBuildTargetId = buildCand.id;
+			PmCb.state.buildStartedAt = nowMs;
+			PmCb.state.lastAutoActionAt = nowMs;
+			PmCb.state.currentCameraStop = buildCand.pos.stopCode;
+			PmCb.state.statusText = `🏰 Stavím Polní tábor: ${buildCand.short} (${buildCand.usedSlots}/${buildCand.wantSlots} → doraz ${buildCand.pos.stopCode})`;
+			PmCb.setTitleCommand(`BUILD:${buildCand.id}:${buildCand.pos.stopCode}:${buildCand.pos.screenX}:${buildCand.pos.screenY}:${buildCand.needClicks}`);
+			return;
+		}
+	}
+
 	PmCb.state.phase = 'SCANNING';
 	PmCb.state.activeTargetId = null;
+	PmCb.state.activeBuildTargetId = null;
 
 	const nextLocked = targets.find((t) => !t.unlocked && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked));
 	if (nextLocked) {
@@ -478,12 +631,13 @@ PmCb.evaluateAutopilot = function () {
 		}
 	}
 
+	const campTag = PmCb.settings.autoBuildCamps ? ' + 🏰 oblehy OK' : '';
 	PmCb.state.statusText = PmCb.settings.fightUnmarked
 		? (PmCb.settings.ignoreLimits
-			? '🔍 Hlídám mapu (♾️ vše otevřené) — čekám na sousední sektor'
-			: `🔍 Hlídám mapu — žádný otevřený sektor do ${PmCb.settings.maxPenalty}%`)
+			? `🔍 Hlídám mapu (♾️ vše otevřené${campTag}) — čekám na sousední sektor`
+			: `🔍 Hlídám mapu${campTag} — žádný otevřený sektor do ${PmCb.settings.maxPenalty}%`)
 		: (PmCb.settings.ignoreLimits
-			? '🔍 Hlídám terče 🎯 (♾️ bez limitů) — nebo otevři Útok ručně'
-			: `🔍 Hlídám terče 🎯 do ${PmCb.settings.maxPenalty}% — nebo otevři Útok ručně`);
+			? `🔍 Hlídám terče 🎯 (♾️ bez limitů${campTag}) — nebo otevři Útok ručně`
+			: `🔍 Hlídám terče 🎯 do ${PmCb.settings.maxPenalty}%${campTag} — nebo otevři Útok ručně`);
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };

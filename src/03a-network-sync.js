@@ -5,6 +5,18 @@ var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.serverClockOffsetSec = PmCb.serverClockOffsetSec || 0;
 
+if (typeof PmCb.settings === 'object' && PmCb.settings && typeof PmCb.settings.autoBuildCamps !== 'boolean') {
+	PmCb.settings.autoBuildCamps = false;
+}
+
+PmCb.markBuildChecked = function (provId, cooldownMs) {
+	if (provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid)) return;
+	if (!PmCb.state.buildCheckedUntil) PmCb.state.buildCheckedUntil = {};
+	PmCb.state.buildCheckedUntil[pid] = Date.now() + (Number(cooldownMs) || 240000);
+};
+
 PmCb.getAccurateNowSec = function () {
 	const baseNow = (typeof PmCb.getGameNowSec === 'function') ? PmCb.getGameNowSec() : (Date.now() / 1000);
 	if (PmCb.serverClockOffsetSec !== 0) {
@@ -34,13 +46,19 @@ PmCb.sumConquestProgress = function (arr) {
 	return sum;
 };
 
-PmCb.normalizeProvince = function (raw, mapId, existing) {
+PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	if (!raw || typeof raw !== 'object') return existing || null;
 	const pid = Number(raw.id ?? existing?.id ?? 0) || 0;
 	const meta = PmCb.getSectorMeta(mapId || PmCb.state.mapId, pid);
 	const prev = existing || {};
 	const ownerId = ('ownerId' in raw) ? raw.ownerId : prev.ownerId;
 	const isFullDto = raw.__class__ === 'GuildBattlegroundProvince';
+	const isInitialLoad = Boolean(opts && opts.isInitialLoad);
+	const ownerChanged = (prev.ownerId !== undefined && ownerId !== undefined && ownerId !== prev.ownerId);
+
+	if (ownerChanged && PmCb.state.buildCheckedUntil) {
+		delete PmCb.state.buildCheckedUntil[pid];
+	}
 
 	let conquestProgress;
 	if (Array.isArray(raw.conquestProgress)) conquestProgress = raw.conquestProgress;
@@ -63,6 +81,21 @@ PmCb.normalizeProvince = function (raw, mapId, existing) {
 	else if (!isFullDto && typeof prev.gainAttritionChance === 'number') gainAttritionChance = prev.gainAttritionChance;
 	else gainAttritionChance = 100;
 
+	const totalBuildingSlots = (typeof raw.totalBuildingSlots === 'number')
+		? raw.totalBuildingSlots
+		: (prev.totalBuildingSlots ?? 0);
+
+	let usedBuildingSlots;
+	if (typeof raw.usedBuildingSlots === 'number') {
+		usedBuildingSlots = raw.usedBuildingSlots;
+	} else if (Array.isArray(raw.placedBuildings)) {
+		usedBuildingSlots = raw.placedBuildings.length;
+	} else if (isInitialLoad || ownerChanged) {
+		usedBuildingSlots = 0;
+	} else {
+		usedBuildingSlots = prev.usedBuildingSlots ?? 0;
+	}
+
 	return {
 		id: pid,
 		short: meta ? meta.short : (raw.title || ('S' + pid)),
@@ -72,8 +105,8 @@ PmCb.normalizeProvince = function (raw, mapId, existing) {
 		gainAttritionChance,
 		conquestProgress,
 		isSpawnSpot: Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot),
-		totalBuildingSlots: raw.totalBuildingSlots ?? prev.totalBuildingSlots ?? 0,
-		usedBuildingSlots: raw.usedBuildingSlots ?? prev.usedBuildingSlots ?? 0
+		totalBuildingSlots,
+		usedBuildingSlots
 	};
 };
 
@@ -122,6 +155,84 @@ PmCb.extractBattlegroundProvinceId = function (data, postData) {
 		if (r2 !== null) return r2;
 	}
 	return null;
+};
+
+PmCb.extractBuildingRpcProvinceId = function (data, postData) {
+	const rd = data && data.responseData;
+	if (rd && typeof rd === 'object' && typeof rd.provinceId === 'number') {
+		return rd.provinceId;
+	}
+	if (data && Array.isArray(data.requestData) && typeof data.requestData[0] === 'number') {
+		return data.requestData[0];
+	}
+	const reqList = Array.isArray(postData) ? postData : (postData ? [postData] : []);
+	const mth = data && data.requestMethod;
+	for (const req of reqList) {
+		if (!req || typeof req !== 'object') continue;
+		if (req.requestClass && String(req.requestClass).indexOf('Building') < 0) continue;
+		if (mth && req.requestMethod && req.requestMethod !== mth) continue;
+		if (Array.isArray(req.requestData) && typeof req.requestData[0] === 'number') {
+			return req.requestData[0];
+		}
+	}
+	if (PmCb.state.activeBuildTargetId !== null && PmCb.state.activeBuildTargetId !== undefined) {
+		return Number(PmCb.state.activeBuildTargetId);
+	}
+	return null;
+};
+
+PmCb.handleBuildingServiceEvent = function (data, postData) {
+	if (!data) return;
+	const mth = String(data.requestMethod || '').toLowerCase();
+	const rd = data.responseData;
+	const pid = PmCb.extractBuildingRpcProvinceId(data, postData);
+
+	if (PmCb.isRpcErrorPayload(rd)) {
+		if (pid !== null) PmCb.markBuildChecked(pid, 240000);
+		if (PmCb.state.phase === 'BUILD' && typeof PmCb.finishActiveBuild === 'function') {
+			PmCb.finishActiveBuild('CHYBA_STAVBY');
+		}
+		return;
+	}
+
+	const prov = (pid !== null) ? PmCb.state.provinces[pid] : null;
+	if (prov) {
+		if (rd && typeof rd === 'object') {
+			if (typeof rd.usedBuildingSlots === 'number') {
+				prov.usedBuildingSlots = rd.usedBuildingSlots;
+			} else if (Array.isArray(rd.placedBuildings)) {
+				prov.usedBuildingSlots = rd.placedBuildings.length;
+			}
+		}
+
+		const isPlaceAction = (mth.indexOf('place') >= 0 || mth.indexOf('build') >= 0 || mth.indexOf('construct') >= 0) &&
+			mth.indexOf('get') < 0 && mth.indexOf('cancel') < 0 && mth.indexOf('remove') < 0;
+		const isRemoveAction = mth.indexOf('remove') >= 0 || mth.indexOf('delete') >= 0 || mth.indexOf('cancel') >= 0 || mth.indexOf('sell') >= 0;
+
+		if (isPlaceAction) {
+			if (!(rd && typeof rd === 'object' && (typeof rd.usedBuildingSlots === 'number' || Array.isArray(rd.placedBuildings)))) {
+				const maxCap = Math.max(2, Number(prov.totalBuildingSlots) || 2);
+				prov.usedBuildingSlots = Math.min(maxCap, (Number(prov.usedBuildingSlots) || 0) + 1);
+			}
+			PmCb.state.sessionCampsBuilt = (PmCb.state.sessionCampsBuilt || 0) + 1;
+			const want = Math.min(2, Number(prov.totalBuildingSlots) || 0);
+			if (want > 0 && prov.usedBuildingSlots >= want) {
+				PmCb.markBuildChecked(pid, 300000);
+				if (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid && typeof PmCb.finishActiveBuild === 'function') {
+					PmCb.finishActiveBuild('OBLEH_' + prov.short);
+					return;
+				}
+			}
+		} else if (isRemoveAction) {
+			if (!(rd && typeof rd === 'object' && (typeof rd.usedBuildingSlots === 'number' || Array.isArray(rd.placedBuildings)))) {
+				prov.usedBuildingSlots = Math.max(0, (Number(prov.usedBuildingSlots) || 1) - 1);
+			}
+			if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
+		}
+	}
+
+	PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
 };
 
 PmCb.lockAndSkipActiveProvince = function (reasonCode, explicitPid) {
@@ -218,7 +329,7 @@ PmCb.ingestBattleground = function (bg) {
 		if (!rp) continue;
 		const pid = (rp.id !== undefined) ? (Number(rp.id) || 0) : i;
 		const withId = (rp.id !== undefined) ? rp : Object.assign({ id: pid }, rp);
-		nextProvs[pid] = PmCb.normalizeProvince(withId, mapId, PmCb.state.provinces[pid]);
+		nextProvs[pid] = PmCb.normalizeProvince(withId, mapId, PmCb.state.provinces[pid], { isInitialLoad: true });
 	}
 	PmCb.state.provinces = nextProvs;
 
@@ -410,7 +521,7 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 		return;
 	}
 
-	if (PmCb.state.phase !== 'CLOSING') {
+	if (PmCb.state.phase !== 'CLOSING' && PmCb.state.phase !== 'BUILD') {
 		if ((Date.now() - (PmCb.state.lastAutoActionAt || 0)) < 1800) return;
 
 		if (previewPid !== null) {
@@ -457,6 +568,7 @@ PmCb.attachProxyHooks = function () {
 		if (PmCb.state.activeMap !== 'gg') {
 			PmCb.state.phase = 'IDLE';
 			PmCb.state.activeTargetId = null;
+			PmCb.state.activeBuildTargetId = null;
 			PmCb.state.manualProvinceId = null;
 			PmCb.state.pendingManualDetect = false;
 			PmCb.restoreCleanTitle();
@@ -504,6 +616,14 @@ PmCb.attachProxyHooks = function () {
 		}
 	});
 
+	fh.proxy.addHandler('GuildBattlegroundBuildingService', 'all', (data, postData) => {
+		PmCb.handleBuildingServiceEvent(data, postData);
+	});
+
+	fh.proxy.addWsHandler('GuildBattlegroundBuildingService', 'all', (data) => {
+		PmCb.handleBuildingServiceEvent(data, null);
+	});
+
 	fh.proxy.addWsHandler('GuildBattlegroundSignalsService', 'updateSignal', (data) => {
 		if (!data) return;
 		const payload = (data.responseData !== undefined) ? data.responseData : data;
@@ -533,8 +653,13 @@ PmCb.attachProxyHooks = function () {
 	});
 
 	fh.proxy.addHandler('ExceptionService', 'all', () => {
-		if (PmCb.state.armed && PmCb.state.activeMap === 'gg' && (PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'FIGHT')) {
-			PmCb.lockAndSkipActiveProvince('SEKTOR_ZAMCEN');
+		if (PmCb.state.armed && PmCb.state.activeMap === 'gg') {
+			if (PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'FIGHT') {
+				PmCb.lockAndSkipActiveProvince('SEKTOR_ZAMCEN');
+			} else if (PmCb.state.phase === 'BUILD') {
+				PmCb.markBuildChecked(PmCb.state.activeBuildTargetId, 240000);
+				if (typeof PmCb.finishActiveBuild === 'function') PmCb.finishActiveBuild('CHYBA_STAVBY');
+			}
 		}
 	});
 
