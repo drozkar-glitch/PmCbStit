@@ -1952,7 +1952,7 @@ var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.UNLOCK_EARLY_MS = 220;
 PmCb.PREP_LEAD_SEC = 6.5;
-PmCb.CLOSE_COOLDOWN_MS = 140;
+PmCb.CLOSE_COOLDOWN_MS = 420;
 PmCb.LOSS_COOLDOWN_MS = 650;
 PmCb.FIGHT_IDLE_RESET_MS = 9500;
 PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
@@ -2244,6 +2244,7 @@ PmCb.toggleAutoBuildCamps = function () {
 };
 
 PmCb.triggerCloseAndNext = function (reason) {
+	const wasFighting = (PmCb.state.phase === 'FIGHT');
 	const closedPid = PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId;
 	if (closedPid !== null && closedPid !== undefined) {
 		PmCb.state.lastClosedPid = closedPid;
@@ -2259,7 +2260,7 @@ PmCb.triggerCloseAndNext = function (reason) {
 	PmCb.playTone('next');
 
 	const hasCalib = Boolean(PmCb.getMapCalibration(PmCb.state.mapId));
-	const watched = (hasCalib && !PmCb.isOverAttritionLimit()) ? PmCb.getWatchedTargets() : [];
+	const watched = (!wasFighting && hasCalib && !PmCb.isOverAttritionLimit()) ? PmCb.getWatchedTargets() : [];
 	const immediateNext = watched.find((t) =>
 		t.eligibleNow ||
 		(!t.unlocked &&
@@ -2278,7 +2279,7 @@ PmCb.triggerCloseAndNext = function (reason) {
 	}
 
 	PmCb.state.phase = 'CLOSING';
-	PmCb.state.nextCooldownUntil = Date.now() + PmCb.CLOSE_COOLDOWN_MS;
+	PmCb.state.nextCooldownUntil = Date.now() + (wasFighting ? Math.max(420, PmCb.CLOSE_COOLDOWN_MS) : 220);
 	const modeNote = PmCb.isOverAttritionLimit()
 		? 'režim kontroly oblehů 🏰'
 		: (PmCb.settings.fightUnmarked ? 'další terč / otevřený sektor' : 'další terč 🎯');
