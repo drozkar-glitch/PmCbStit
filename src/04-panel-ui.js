@@ -14,12 +14,23 @@ PmCb.lastPanelHoverOrClickAt = Date.now();
 PmCb.lastPanelKeyAt = 0;
 
 PmCb.CALIB_STEPS_META = {
-	1: { title: 'Krok 1/6 — Horní-levý doraz (LT, bod 1)', hint: 'AHK srovná mapu na horní-levý doraz (LT). Najeď na 1. sektor vlevo nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	2: { title: 'Krok 2/6 — Horní-levý doraz (LT, bod 2)', hint: 'Nech mapu v horním-levém dorazu (LT)! Najeď na 2. sektor blíže středu nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	3: { title: 'Krok 3/6 — Horní-pravý doraz (RT)', hint: 'AHK přetáhne mapu na horní-pravý doraz (RT). Najeď na sektor vpravo nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	4: { title: 'Krok 4/6 — Dolní-pravý doraz (RB, bod 1)', hint: 'AHK přetáhne mapu na dolní-pravý doraz (RB). Najeď na 1. sektor vpravo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	5: { title: 'Krok 5/6 — Dolní-pravý doraz (RB, bod 2)', hint: 'Nech mapu v dolním-pravém dorazu (RB)! Najeď na 2. sektor blíže spodnímu středu a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	6: { title: 'Krok 6/6 — Dolní-levý doraz (LB)', hint: 'AHK přetáhne mapu na dolní-levý doraz (LB). Najeď na sektor vlevo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' }
+	1: { title: 'Krok 1/6 — Horní-levý doraz (LT, bod 1)', hint: 'Dispečer srovná mapu na horní-levý doraz (LT). Najeď myší přesně na štítek sektoru níže a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	2: { title: 'Krok 2/6 — Horní-levý doraz (LT, bod 2)', hint: 'Nech mapu v dorazu LT! Najeď na 2. zvýrazněný sektor vpravo nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	3: { title: 'Krok 3/6 — Horní-pravý doraz (RT)', hint: 'Dispečer přetáhne mapu na horní-pravý doraz (RT). Najeď na zvýrazněný sektor a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	4: { title: 'Krok 4/6 — Dolní-pravý doraz (RB, bod 1)', hint: 'Dispečer přetáhne mapu na dolní-pravý doraz (RB). Najeď na 1. zvýrazněný sektor vpravo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	5: { title: 'Krok 5/6 — Dolní-pravý doraz (RB, bod 2)', hint: 'Nech mapu v dorazu RB! Najeď na 2. zvýrazněný sektor blíže středu a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	6: { title: 'Krok 6/6 — Dolní-levý doraz (LB)', hint: 'Dispečer přetáhne mapu na dolní-levý doraz (LB). Najeď na zvýrazněný sektor vlevo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' }
+};
+
+PmCb.formatCalibTargetBanner = function (mapId, sectorId) {
+	const meta = PmCb.getSectorMeta(mapId, sectorId);
+	if (!meta) return `🎯 Sektor ID ${sectorId}`;
+	const subName = meta.name.split(': ')[1] || meta.name;
+	if (mapId === 'volcano_archipelago' && meta.short.length === 3) {
+		const badgeOnMap = `${meta.short.slice(0, 2)}: ${meta.short.slice(2)}`;
+		return `🎯 Najeď na štítek: ${badgeOnMap}  (${subName})`;
+	}
+	return `🎯 Najeď na štítek: ${meta.short}  (${subName})`;
 };
 
 PmCb.touchPanelActivity = function (isKey) {
@@ -74,12 +85,21 @@ PmCb.startCalibWizard = function () {
 	const mapId = PmCb.state.mapId;
 	if (!mapId) return;
 	if (PmCb.settings.panelMinimized) PmCb.setPanelMinimized(false, true);
+	if (typeof PmCb.checkViewportReadyForCalib === 'function') {
+		const vpChk = PmCb.checkViewportReadyForCalib();
+		if (!vpChk.ok) {
+			PmCb.state.statusText = '⚠️ ' + vpChk.error;
+			PmCb.playTone('loss');
+			PmCb.renderPanel(true);
+			return;
+		}
+	}
 	const defs = PmCb.getDefaultCalibSectors(mapId);
 	PmCb.fineTuneTargetId = null;
 	PmCb._ctrlClickStart = null;
 	PmCb.state.armed = false;
 	PmCb.state.calibWizard = {
-		active: true, step: 1, mapId: mapId,
+		active: true, step: 1, mapId: mapId, errorMsg: '',
 		p1Id: defs.p1Id, p2Id: defs.p2Id, p3Id: defs.p3Id,
 		p4Id: defs.p4Id, p5Id: defs.p5Id, p6Id: defs.p6Id,
 		pt1: null, pt2: null, pt3: null, pt4: null, pt5: null, pt6: null
@@ -220,6 +240,7 @@ PmCb.recordCalibrationOrTunePoint = function (pt) {
 	};
 
 	if (wiz.step >= 1 && wiz.step <= 5) {
+		wiz.errorMsg = '';
 		wiz['pt' + wiz.step] = cleanPt;
 		const nextCmd = nextCmdByStep[wiz.step];
 		wiz.step += 1;
@@ -240,12 +261,15 @@ PmCb.recordCalibrationOrTunePoint = function (pt) {
 			wiz.p6Id, wiz.pt6
 		);
 		if (!res.ok) {
+			wiz.errorMsg = res.error;
 			PmCb.state.statusText = '❌ ' + res.error;
+			PmCb.playTone('loss');
 			wiz.step = 1;
 			PmCb.setTitleCommand('CALIB:1:LT');
 			PmCb.renderPanel(true);
 			return;
 		}
+		wiz.errorMsg = '';
 		wiz.active = false;
 		PmCb.touchPanelActivity(false);
 		PmCb.playTone('start');
@@ -469,7 +493,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	const sb = PmCb.getSeasonBadgeProps();
 
 	const structSig = JSON.stringify({
-		w: wiz.active ? wiz.step : 0,
+		w: wiz.active ? wiz.step : 0, wErr: wiz.errorMsg || '',
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
@@ -505,11 +529,15 @@ PmCb.renderPanel = function (forceRebuild) {
 		const propKey = 'p' + stepNum + 'Id';
 		const selId = 'pmcb-cal-s' + stepNum;
 		const curSectorId = wiz[propKey];
+		const targetBanner = PmCb.formatCalibTargetBanner(mapId, curSectorId);
+		const errHtml = wiz.errorMsg ? `<div class="pmcb-calib-err">❌ ${wiz.errorMsg}</div>` : '';
 
 		body.innerHTML = `
 			<div class="pmcb-card">
 				<div class="pmcb-status">${metaStep.title}</div>
+				${errHtml}
 				<div class="pmcb-sub">${metaStep.hint}</div>
+				<div class="pmcb-calib-target">${targetBanner}</div>
 				<select class="pmcb-select" id="${selId}">${PmCb.buildSectorOptionsHtml(mapId, curSectorId)}</select>
 			</div>
 			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-cal-cancel">✖ Zrušit kalibraci</button>
@@ -519,6 +547,7 @@ PmCb.renderPanel = function (forceRebuild) {
 			sel.onchange = () => {
 				wiz[propKey] = Number(sel.value) || 0;
 				sel.blur();
+				PmCb.renderPanel(true);
 			};
 		}
 		document.getElementById('pmcb-cal-cancel').onclick = () => PmCb.cancelCalibWizard();

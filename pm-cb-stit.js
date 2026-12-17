@@ -9,7 +9,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.2.0';
+PmCb.VERSION = '1.2.1';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -125,7 +125,11 @@ PmCb.importCalibJson = function (rawText) {
 		}
 		let count = 0;
 		for (const [mId, cal] of Object.entries(parsed.maps)) {
-			if (cal && Number.isFinite(Number(cal.scaleX)) && Number.isFinite(Number(cal.scaleY))) {
+			const sx = Number(cal && cal.scaleX);
+			const sy = Number(cal && cal.scaleY);
+			const ratioOk = sx > 0.3 && sy > 0.3 && (Math.abs(sx - sy) / Math.max(sx, sy)) <= 0.16;
+			const verOk = mId === 'volcano_archipelago' ? (Number(cal.calibVer) >= 3) : (Number(cal.calibVer) >= 2);
+			if (cal && Number.isFinite(sx) && Number.isFinite(sy) && ratioOk && verOk) {
 				PmCb.calibStore.maps[mId] = cal;
 				count += 1;
 			}
@@ -188,16 +192,27 @@ PmCb.state = {
 	}
 };
 
-PmCb.baseTitle = (document.title || 'Forge of Empires').replace(/^\[CB:[^\]]*\]\s*/i, '').trim() || 'Forge of Empires';
+PmCb.withWorldTitleTag = function (rawBase) {
+	const stripped = String(rawBase || 'Forge of Empires')
+		.replace(/^\[CB:[^\]]*\]\s*/i, '')
+		.replace(/\s*\[W:[A-Z0-9]+\]/gi, '')
+		.trim() || 'Forge of Empires';
+	const ltr = PmCb.worldInfo && PmCb.worldInfo.letter;
+	return (ltr && /^[A-H]$/.test(ltr)) ? `${stripped} [W:${ltr}]` : stripped;
+};
+
+PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || 'Forge of Empires');
+if (document.title !== PmCb.baseTitle && !/^\[CB:/i.test(document.title || '')) {
+	document.title = PmCb.baseTitle;
+}
 
 PmCb.setTitleCommand = function (cmd) {
 	const cleanCmd = String(cmd || 'IDLE').trim();
 	PmCb.state.titleCmd = cleanCmd;
-	const currentClean = (document.title || '').replace(/^\[CB:[^\]]*\]\s*/i, '').trim();
-	if (currentClean) PmCb.baseTitle = currentClean;
+	PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || PmCb.baseTitle);
 
 	if (PmCb.state.activeMap !== 'gg' && cleanCmd === 'IDLE') {
-		if (/^\[CB:/i.test(document.title)) {
+		if (document.title !== PmCb.baseTitle) {
 			document.title = PmCb.baseTitle;
 		}
 		return;
@@ -210,8 +225,10 @@ PmCb.setTitleCommand = function (cmd) {
 
 PmCb.restoreCleanTitle = function () {
 	PmCb.state.titleCmd = 'IDLE';
-	const currentClean = (document.title || '').replace(/^\[CB:[^\]]*\]\s*/i, '').trim();
-	document.title = currentClean || PmCb.baseTitle || 'Forge of Empires';
+	PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || PmCb.baseTitle);
+	if (document.title !== PmCb.baseTitle) {
+		document.title = PmCb.baseTitle;
+	}
 };
 
 PmCb.getGameNowSec = function () {
@@ -383,6 +400,15 @@ PmCb.injectStyles = function () {
 			padding: 3px 6px; border-radius: 5px; background: rgba(148,163,184,0.1); font-size: 11px;
 		}
 		.pmcb-trow.active { outline: 1.5px solid var(--pmcb-ok); background: rgba(16,185,129,0.14); }
+		.pmcb-calib-target {
+			padding: 6px 8px; border-radius: 6px; font-weight: 800; font-size: 13px;
+			background: rgba(245, 158, 11, 0.2); border: 1.5px solid var(--pmcb-accent); color: var(--pmcb-text);
+			text-align: center;
+		}
+		.pmcb-calib-err {
+			padding: 5px 7px; border-radius: 6px; font-weight: 700; font-size: 11px;
+			background: rgba(239, 68, 68, 0.2); border: 1px solid var(--pmcb-err); color: var(--pmcb-err);
+		}
 		.pmcb-foot { font-size: 10px; color: var(--pmcb-muted); text-align: center; padding-top: 2px; }
 	`;
 	document.head.appendChild(style);
@@ -541,9 +567,14 @@ PmCb.getModelCoords = function (mapId, provId) {
 	return { mx: meta.x, my: meta.y };
 };
 
+PmCb.REQUIRED_CALIB_VER = {
+	volcano_archipelago: 3,
+	waterfall_archipelago: 2
+};
+
 PmCb.getDefaultCalibSectors = function (mapId) {
 	if (mapId === 'volcano_archipelago') {
-		return { p1Id: 24, p2Id: 14, p3Id: 15, p4Id: 6, p5Id: 20, p6Id: 22 };
+		return { p1Id: 25, p2Id: 29, p3Id: 33, p4Id: 41, p5Id: 20, p6Id: 47 };
 	}
 	return { p1Id: 17, p2Id: 20, p3Id: 22, p4Id: 25, p5Id: 28, p6Id: 30 };
 };
@@ -552,7 +583,10 @@ PmCb.getMapCalibration = function (mapId) {
 	if (!mapId) return null;
 	const c = PmCb.calibStore.maps[mapId];
 	if (!c || !Number.isFinite(c.scaleX) || !Number.isFinite(c.scaleY)) return null;
-	if (mapId === 'waterfall_archipelago' && c.calibVer !== 2) return null;
+	const reqVer = PmCb.REQUIRED_CALIB_VER[mapId] || 2;
+	if ((Number(c.calibVer) || 0) < reqVer) return null;
+	const maxS = Math.max(Math.abs(c.scaleX), Math.abs(c.scaleY));
+	if (maxS <= 0.3 || (Math.abs(c.scaleX - c.scaleY) / maxS) > 0.16) return null;
 	return c;
 };
 
@@ -604,6 +638,13 @@ PmCb.computeCalibrationFrom6Points = function (mapId, p1Id, pt1, p2Id, pt2, p3Id
 	const sYTop = dsyTop / dyTop;
 	const sYBot = dsyBot / dyBot;
 
+	if (Math.abs(sXTop - sXBot) > 0.22 * sXPool) {
+		return { ok: false, error: `Nesedí vodorovné měřítko mezi LT (${sXTop.toFixed(2)}) a RB (${sXBot.toFixed(2)}) — ověř, že míříš přesně na vybraný sektor.` };
+	}
+	if (Math.abs(sYTop - sYBot) > 0.24 * sYPool) {
+		return { ok: false, error: `Nesedí svislé měřítko mezi LT (${sYTop.toFixed(2)}) a RB (${sYBot.toFixed(2)}) — ověř, že míříš přesně na vybraný sektor.` };
+	}
+
 	const vTop = 0.5 * (m[0].my + m[1].my) - 1000.0;
 	const vBot = 0.5 * (m[3].my + m[4].my) - 1000.0;
 	const dvSpan = Math.max(250.0, vBot - vTop);
@@ -618,6 +659,10 @@ PmCb.computeCalibrationFrom6Points = function (mapId, p1Id, pt1, p2Id, pt2, p3Id
 	const scaleX = sXPool - kX * vMid;
 	const scaleY = sYPool - 2.0 * kY * vMid;
 
+	if ((Math.abs(scaleX - scaleY) / Math.max(scaleX, scaleY)) > 0.16) {
+		return { ok: false, error: `Zkreslený poměr os X/Y (${scaleX.toFixed(2)} vs. ${scaleY.toFixed(2)}) — pravděpodobně byl zaměněn sektor.` };
+	}
+
 	const tmpCal = { scaleX, scaleY, kX, kY };
 	const pr = m.map((mi) => PmCb.projectModelToMapPx(tmpCal, mi));
 
@@ -630,15 +675,21 @@ PmCb.computeCalibrationFrom6Points = function (mapId, p1Id, pt1, p2Id, pt2, p3Id
 	const oxLB = pts[5].x - pr[5].px;
 	const oyLB = pts[5].y - pr[5].py;
 
+	if ((oxLT - oxRT) < 120 || (oyLT - oyRB) < 250) {
+		return { ok: false, error: 'Mapa se mezi kroky neposunula na dorazy (LT/RT/RB/LB) — zkontroluj, že běží PM CB Dispečer a F12 je zavřené.' };
+	}
+
+	const targetVer = PmCb.REQUIRED_CALIB_VER[mapId] || 2;
 	const prevCal = PmCb.calibStore.maps[mapId];
-	if (mapId === 'waterfall_archipelago' && (!prevCal || prevCal.calibVer !== 2) && PmCb.calibStore.sectorOffsets) {
+	if ((!prevCal || (Number(prevCal.calibVer) || 0) < targetVer) && PmCb.calibStore.sectorOffsets) {
+		const pref = mapId + ':';
 		for (const key of Object.keys(PmCb.calibStore.sectorOffsets)) {
-			if (key.indexOf('waterfall_archipelago:') === 0) delete PmCb.calibStore.sectorOffsets[key];
+			if (key.indexOf(pref) === 0) delete PmCb.calibStore.sectorOffsets[key];
 		}
 	}
 
 	const calib = {
-		calibVer: 2,
+		calibVer: targetVer,
 		scaleX: Number(scaleX.toFixed(5)),
 		scaleY: Number(scaleY.toFixed(5)),
 		kX: Number(kX.toFixed(8)),
@@ -719,14 +770,39 @@ PmCb.setSectorOffset = function (mapId, provId, dx, dy) {
 };
 
 PmCb.getViewportScreenOrigin = function () {
-	const chromeTop = Math.max(0, (window.outerHeight || 1032) - (window.innerHeight || 945));
-	const chromeLeft = Math.max(0, Math.round(((window.outerWidth || 1920) - (window.innerWidth || 1920)) / 2));
+	const canvas = document.querySelector('canvas');
+	const rect = canvas ? canvas.getBoundingClientRect() : null;
+	const innerW = window.innerWidth || 1920;
+	const innerH = window.innerHeight || 945;
+	const outerW = window.outerWidth || innerW;
+	const outerH = window.outerHeight || 1032;
+	const widthDiff = Math.max(0, outerW - innerW);
+	const borderLeft = widthDiff <= 24 ? Math.round(widthDiff / 2) : 0;
+	const borderBottom = widthDiff <= 24 ? Math.round(widthDiff / 2) : 0;
+	const chromeTop = Math.max(0, outerH - innerH - borderBottom);
+	const cLeft = rect ? Math.round(rect.left) : 0;
+	const cTop = rect ? Math.round(rect.top) : 0;
+	const cW = (rect && rect.width > 200) ? Math.round(rect.width) : innerW;
+	const cH = (rect && rect.height > 200) ? Math.round(rect.height) : innerH;
 	return {
-		originX: (window.screenX || 0) + chromeLeft,
-		originY: (window.screenY || 0) + chromeTop,
-		viewW: window.innerWidth || 1920,
-		viewH: window.innerHeight || 945
+		originX: (window.screenX || 0) + borderLeft + cLeft,
+		originY: (window.screenY || 0) + chromeTop + cTop,
+		viewW: cW,
+		viewH: cH
 	};
+};
+
+PmCb.checkViewportReadyForCalib = function () {
+	const innerW = window.innerWidth || 0;
+	const outerW = window.outerWidth || 0;
+	if (outerW > 0 && innerW > 0 && (outerW - innerW) > 60) {
+		return { ok: false, error: 'Zavři nejprve boční panel F12 (DevTools), aby mělo plátno hry plnou šířku.' };
+	}
+	const availW = (window.screen && window.screen.availWidth) ? window.screen.availWidth : 1920;
+	if (availW >= 1500 && outerW > 0 && outerW < (availW - 80)) {
+		return { ok: false, error: 'Maximalizuj nejprve okno prohlížeče přes celou obrazovku.' };
+	}
+	return { ok: true };
 };
 
 PmCb.isScreenPointSafe = function (screenX, screenY) {
@@ -2648,12 +2724,23 @@ PmCb.lastPanelHoverOrClickAt = Date.now();
 PmCb.lastPanelKeyAt = 0;
 
 PmCb.CALIB_STEPS_META = {
-	1: { title: 'Krok 1/6 — Horní-levý doraz (LT, bod 1)', hint: 'AHK srovná mapu na horní-levý doraz (LT). Najeď na 1. sektor vlevo nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	2: { title: 'Krok 2/6 — Horní-levý doraz (LT, bod 2)', hint: 'Nech mapu v horním-levém dorazu (LT)! Najeď na 2. sektor blíže středu nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	3: { title: 'Krok 3/6 — Horní-pravý doraz (RT)', hint: 'AHK přetáhne mapu na horní-pravý doraz (RT). Najeď na sektor vpravo nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	4: { title: 'Krok 4/6 — Dolní-pravý doraz (RB, bod 1)', hint: 'AHK přetáhne mapu na dolní-pravý doraz (RB). Najeď na 1. sektor vpravo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	5: { title: 'Krok 5/6 — Dolní-pravý doraz (RB, bod 2)', hint: 'Nech mapu v dolním-pravém dorazu (RB)! Najeď na 2. sektor blíže spodnímu středu a stiskni MEZERNÍK (nebo Ctrl + klik):' },
-	6: { title: 'Krok 6/6 — Dolní-levý doraz (LB)', hint: 'AHK přetáhne mapu na dolní-levý doraz (LB). Najeď na sektor vlevo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' }
+	1: { title: 'Krok 1/6 — Horní-levý doraz (LT, bod 1)', hint: 'Dispečer srovná mapu na horní-levý doraz (LT). Najeď myší přesně na štítek sektoru níže a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	2: { title: 'Krok 2/6 — Horní-levý doraz (LT, bod 2)', hint: 'Nech mapu v dorazu LT! Najeď na 2. zvýrazněný sektor vpravo nahoře a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	3: { title: 'Krok 3/6 — Horní-pravý doraz (RT)', hint: 'Dispečer přetáhne mapu na horní-pravý doraz (RT). Najeď na zvýrazněný sektor a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	4: { title: 'Krok 4/6 — Dolní-pravý doraz (RB, bod 1)', hint: 'Dispečer přetáhne mapu na dolní-pravý doraz (RB). Najeď na 1. zvýrazněný sektor vpravo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	5: { title: 'Krok 5/6 — Dolní-pravý doraz (RB, bod 2)', hint: 'Nech mapu v dorazu RB! Najeď na 2. zvýrazněný sektor blíže středu a stiskni MEZERNÍK (nebo Ctrl + klik):' },
+	6: { title: 'Krok 6/6 — Dolní-levý doraz (LB)', hint: 'Dispečer přetáhne mapu na dolní-levý doraz (LB). Najeď na zvýrazněný sektor vlevo dole a stiskni MEZERNÍK (nebo Ctrl + klik):' }
+};
+
+PmCb.formatCalibTargetBanner = function (mapId, sectorId) {
+	const meta = PmCb.getSectorMeta(mapId, sectorId);
+	if (!meta) return `🎯 Sektor ID ${sectorId}`;
+	const subName = meta.name.split(': ')[1] || meta.name;
+	if (mapId === 'volcano_archipelago' && meta.short.length === 3) {
+		const badgeOnMap = `${meta.short.slice(0, 2)}: ${meta.short.slice(2)}`;
+		return `🎯 Najeď na štítek: ${badgeOnMap}  (${subName})`;
+	}
+	return `🎯 Najeď na štítek: ${meta.short}  (${subName})`;
 };
 
 PmCb.touchPanelActivity = function (isKey) {
@@ -2708,12 +2795,21 @@ PmCb.startCalibWizard = function () {
 	const mapId = PmCb.state.mapId;
 	if (!mapId) return;
 	if (PmCb.settings.panelMinimized) PmCb.setPanelMinimized(false, true);
+	if (typeof PmCb.checkViewportReadyForCalib === 'function') {
+		const vpChk = PmCb.checkViewportReadyForCalib();
+		if (!vpChk.ok) {
+			PmCb.state.statusText = '⚠️ ' + vpChk.error;
+			PmCb.playTone('loss');
+			PmCb.renderPanel(true);
+			return;
+		}
+	}
 	const defs = PmCb.getDefaultCalibSectors(mapId);
 	PmCb.fineTuneTargetId = null;
 	PmCb._ctrlClickStart = null;
 	PmCb.state.armed = false;
 	PmCb.state.calibWizard = {
-		active: true, step: 1, mapId: mapId,
+		active: true, step: 1, mapId: mapId, errorMsg: '',
 		p1Id: defs.p1Id, p2Id: defs.p2Id, p3Id: defs.p3Id,
 		p4Id: defs.p4Id, p5Id: defs.p5Id, p6Id: defs.p6Id,
 		pt1: null, pt2: null, pt3: null, pt4: null, pt5: null, pt6: null
@@ -2854,6 +2950,7 @@ PmCb.recordCalibrationOrTunePoint = function (pt) {
 	};
 
 	if (wiz.step >= 1 && wiz.step <= 5) {
+		wiz.errorMsg = '';
 		wiz['pt' + wiz.step] = cleanPt;
 		const nextCmd = nextCmdByStep[wiz.step];
 		wiz.step += 1;
@@ -2874,12 +2971,15 @@ PmCb.recordCalibrationOrTunePoint = function (pt) {
 			wiz.p6Id, wiz.pt6
 		);
 		if (!res.ok) {
+			wiz.errorMsg = res.error;
 			PmCb.state.statusText = '❌ ' + res.error;
+			PmCb.playTone('loss');
 			wiz.step = 1;
 			PmCb.setTitleCommand('CALIB:1:LT');
 			PmCb.renderPanel(true);
 			return;
 		}
+		wiz.errorMsg = '';
 		wiz.active = false;
 		PmCb.touchPanelActivity(false);
 		PmCb.playTone('start');
@@ -3103,7 +3203,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	const sb = PmCb.getSeasonBadgeProps();
 
 	const structSig = JSON.stringify({
-		w: wiz.active ? wiz.step : 0,
+		w: wiz.active ? wiz.step : 0, wErr: wiz.errorMsg || '',
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
@@ -3139,11 +3239,15 @@ PmCb.renderPanel = function (forceRebuild) {
 		const propKey = 'p' + stepNum + 'Id';
 		const selId = 'pmcb-cal-s' + stepNum;
 		const curSectorId = wiz[propKey];
+		const targetBanner = PmCb.formatCalibTargetBanner(mapId, curSectorId);
+		const errHtml = wiz.errorMsg ? `<div class="pmcb-calib-err">❌ ${wiz.errorMsg}</div>` : '';
 
 		body.innerHTML = `
 			<div class="pmcb-card">
 				<div class="pmcb-status">${metaStep.title}</div>
+				${errHtml}
 				<div class="pmcb-sub">${metaStep.hint}</div>
+				<div class="pmcb-calib-target">${targetBanner}</div>
 				<select class="pmcb-select" id="${selId}">${PmCb.buildSectorOptionsHtml(mapId, curSectorId)}</select>
 			</div>
 			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-cal-cancel">✖ Zrušit kalibraci</button>
@@ -3153,6 +3257,7 @@ PmCb.renderPanel = function (forceRebuild) {
 			sel.onchange = () => {
 				wiz[propKey] = Number(sel.value) || 0;
 				sel.blur();
+				PmCb.renderPanel(true);
 			};
 		}
 		document.getElementById('pmcb-cal-cancel').onclick = () => PmCb.cancelCalibWizard();

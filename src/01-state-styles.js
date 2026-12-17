@@ -3,7 +3,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.2.0';
+PmCb.VERSION = '1.2.1';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -119,7 +119,11 @@ PmCb.importCalibJson = function (rawText) {
 		}
 		let count = 0;
 		for (const [mId, cal] of Object.entries(parsed.maps)) {
-			if (cal && Number.isFinite(Number(cal.scaleX)) && Number.isFinite(Number(cal.scaleY))) {
+			const sx = Number(cal && cal.scaleX);
+			const sy = Number(cal && cal.scaleY);
+			const ratioOk = sx > 0.3 && sy > 0.3 && (Math.abs(sx - sy) / Math.max(sx, sy)) <= 0.16;
+			const verOk = mId === 'volcano_archipelago' ? (Number(cal.calibVer) >= 3) : (Number(cal.calibVer) >= 2);
+			if (cal && Number.isFinite(sx) && Number.isFinite(sy) && ratioOk && verOk) {
 				PmCb.calibStore.maps[mId] = cal;
 				count += 1;
 			}
@@ -182,16 +186,27 @@ PmCb.state = {
 	}
 };
 
-PmCb.baseTitle = (document.title || 'Forge of Empires').replace(/^\[CB:[^\]]*\]\s*/i, '').trim() || 'Forge of Empires';
+PmCb.withWorldTitleTag = function (rawBase) {
+	const stripped = String(rawBase || 'Forge of Empires')
+		.replace(/^\[CB:[^\]]*\]\s*/i, '')
+		.replace(/\s*\[W:[A-Z0-9]+\]/gi, '')
+		.trim() || 'Forge of Empires';
+	const ltr = PmCb.worldInfo && PmCb.worldInfo.letter;
+	return (ltr && /^[A-H]$/.test(ltr)) ? `${stripped} [W:${ltr}]` : stripped;
+};
+
+PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || 'Forge of Empires');
+if (document.title !== PmCb.baseTitle && !/^\[CB:/i.test(document.title || '')) {
+	document.title = PmCb.baseTitle;
+}
 
 PmCb.setTitleCommand = function (cmd) {
 	const cleanCmd = String(cmd || 'IDLE').trim();
 	PmCb.state.titleCmd = cleanCmd;
-	const currentClean = (document.title || '').replace(/^\[CB:[^\]]*\]\s*/i, '').trim();
-	if (currentClean) PmCb.baseTitle = currentClean;
+	PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || PmCb.baseTitle);
 
 	if (PmCb.state.activeMap !== 'gg' && cleanCmd === 'IDLE') {
-		if (/^\[CB:/i.test(document.title)) {
+		if (document.title !== PmCb.baseTitle) {
 			document.title = PmCb.baseTitle;
 		}
 		return;
@@ -204,8 +219,10 @@ PmCb.setTitleCommand = function (cmd) {
 
 PmCb.restoreCleanTitle = function () {
 	PmCb.state.titleCmd = 'IDLE';
-	const currentClean = (document.title || '').replace(/^\[CB:[^\]]*\]\s*/i, '').trim();
-	document.title = currentClean || PmCb.baseTitle || 'Forge of Empires';
+	PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || PmCb.baseTitle);
+	if (document.title !== PmCb.baseTitle) {
+		document.title = PmCb.baseTitle;
+	}
 };
 
 PmCb.getGameNowSec = function () {
@@ -377,6 +394,15 @@ PmCb.injectStyles = function () {
 			padding: 3px 6px; border-radius: 5px; background: rgba(148,163,184,0.1); font-size: 11px;
 		}
 		.pmcb-trow.active { outline: 1.5px solid var(--pmcb-ok); background: rgba(16,185,129,0.14); }
+		.pmcb-calib-target {
+			padding: 6px 8px; border-radius: 6px; font-weight: 800; font-size: 13px;
+			background: rgba(245, 158, 11, 0.2); border: 1.5px solid var(--pmcb-accent); color: var(--pmcb-text);
+			text-align: center;
+		}
+		.pmcb-calib-err {
+			padding: 5px 7px; border-radius: 6px; font-weight: 700; font-size: 11px;
+			background: rgba(239, 68, 68, 0.2); border: 1px solid var(--pmcb-err); color: var(--pmcb-err);
+		}
 		.pmcb-foot { font-size: 10px; color: var(--pmcb-muted); text-align: center; padding-top: 2px; }
 	`;
 	document.head.appendChild(style);

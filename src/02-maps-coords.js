@@ -153,9 +153,14 @@ PmCb.getModelCoords = function (mapId, provId) {
 	return { mx: meta.x, my: meta.y };
 };
 
+PmCb.REQUIRED_CALIB_VER = {
+	volcano_archipelago: 3,
+	waterfall_archipelago: 2
+};
+
 PmCb.getDefaultCalibSectors = function (mapId) {
 	if (mapId === 'volcano_archipelago') {
-		return { p1Id: 24, p2Id: 14, p3Id: 15, p4Id: 6, p5Id: 20, p6Id: 22 };
+		return { p1Id: 25, p2Id: 29, p3Id: 33, p4Id: 41, p5Id: 20, p6Id: 47 };
 	}
 	return { p1Id: 17, p2Id: 20, p3Id: 22, p4Id: 25, p5Id: 28, p6Id: 30 };
 };
@@ -164,7 +169,10 @@ PmCb.getMapCalibration = function (mapId) {
 	if (!mapId) return null;
 	const c = PmCb.calibStore.maps[mapId];
 	if (!c || !Number.isFinite(c.scaleX) || !Number.isFinite(c.scaleY)) return null;
-	if (mapId === 'waterfall_archipelago' && c.calibVer !== 2) return null;
+	const reqVer = PmCb.REQUIRED_CALIB_VER[mapId] || 2;
+	if ((Number(c.calibVer) || 0) < reqVer) return null;
+	const maxS = Math.max(Math.abs(c.scaleX), Math.abs(c.scaleY));
+	if (maxS <= 0.3 || (Math.abs(c.scaleX - c.scaleY) / maxS) > 0.16) return null;
 	return c;
 };
 
@@ -216,6 +224,13 @@ PmCb.computeCalibrationFrom6Points = function (mapId, p1Id, pt1, p2Id, pt2, p3Id
 	const sYTop = dsyTop / dyTop;
 	const sYBot = dsyBot / dyBot;
 
+	if (Math.abs(sXTop - sXBot) > 0.22 * sXPool) {
+		return { ok: false, error: `Nesedí vodorovné měřítko mezi LT (${sXTop.toFixed(2)}) a RB (${sXBot.toFixed(2)}) — ověř, že míříš přesně na vybraný sektor.` };
+	}
+	if (Math.abs(sYTop - sYBot) > 0.24 * sYPool) {
+		return { ok: false, error: `Nesedí svislé měřítko mezi LT (${sYTop.toFixed(2)}) a RB (${sYBot.toFixed(2)}) — ověř, že míříš přesně na vybraný sektor.` };
+	}
+
 	const vTop = 0.5 * (m[0].my + m[1].my) - 1000.0;
 	const vBot = 0.5 * (m[3].my + m[4].my) - 1000.0;
 	const dvSpan = Math.max(250.0, vBot - vTop);
@@ -230,6 +245,10 @@ PmCb.computeCalibrationFrom6Points = function (mapId, p1Id, pt1, p2Id, pt2, p3Id
 	const scaleX = sXPool - kX * vMid;
 	const scaleY = sYPool - 2.0 * kY * vMid;
 
+	if ((Math.abs(scaleX - scaleY) / Math.max(scaleX, scaleY)) > 0.16) {
+		return { ok: false, error: `Zkreslený poměr os X/Y (${scaleX.toFixed(2)} vs. ${scaleY.toFixed(2)}) — pravděpodobně byl zaměněn sektor.` };
+	}
+
 	const tmpCal = { scaleX, scaleY, kX, kY };
 	const pr = m.map((mi) => PmCb.projectModelToMapPx(tmpCal, mi));
 
@@ -242,15 +261,21 @@ PmCb.computeCalibrationFrom6Points = function (mapId, p1Id, pt1, p2Id, pt2, p3Id
 	const oxLB = pts[5].x - pr[5].px;
 	const oyLB = pts[5].y - pr[5].py;
 
+	if ((oxLT - oxRT) < 120 || (oyLT - oyRB) < 250) {
+		return { ok: false, error: 'Mapa se mezi kroky neposunula na dorazy (LT/RT/RB/LB) — zkontroluj, že běží PM CB Dispečer a F12 je zavřené.' };
+	}
+
+	const targetVer = PmCb.REQUIRED_CALIB_VER[mapId] || 2;
 	const prevCal = PmCb.calibStore.maps[mapId];
-	if (mapId === 'waterfall_archipelago' && (!prevCal || prevCal.calibVer !== 2) && PmCb.calibStore.sectorOffsets) {
+	if ((!prevCal || (Number(prevCal.calibVer) || 0) < targetVer) && PmCb.calibStore.sectorOffsets) {
+		const pref = mapId + ':';
 		for (const key of Object.keys(PmCb.calibStore.sectorOffsets)) {
-			if (key.indexOf('waterfall_archipelago:') === 0) delete PmCb.calibStore.sectorOffsets[key];
+			if (key.indexOf(pref) === 0) delete PmCb.calibStore.sectorOffsets[key];
 		}
 	}
 
 	const calib = {
-		calibVer: 2,
+		calibVer: targetVer,
 		scaleX: Number(scaleX.toFixed(5)),
 		scaleY: Number(scaleY.toFixed(5)),
 		kX: Number(kX.toFixed(8)),
@@ -331,14 +356,39 @@ PmCb.setSectorOffset = function (mapId, provId, dx, dy) {
 };
 
 PmCb.getViewportScreenOrigin = function () {
-	const chromeTop = Math.max(0, (window.outerHeight || 1032) - (window.innerHeight || 945));
-	const chromeLeft = Math.max(0, Math.round(((window.outerWidth || 1920) - (window.innerWidth || 1920)) / 2));
+	const canvas = document.querySelector('canvas');
+	const rect = canvas ? canvas.getBoundingClientRect() : null;
+	const innerW = window.innerWidth || 1920;
+	const innerH = window.innerHeight || 945;
+	const outerW = window.outerWidth || innerW;
+	const outerH = window.outerHeight || 1032;
+	const widthDiff = Math.max(0, outerW - innerW);
+	const borderLeft = widthDiff <= 24 ? Math.round(widthDiff / 2) : 0;
+	const borderBottom = widthDiff <= 24 ? Math.round(widthDiff / 2) : 0;
+	const chromeTop = Math.max(0, outerH - innerH - borderBottom);
+	const cLeft = rect ? Math.round(rect.left) : 0;
+	const cTop = rect ? Math.round(rect.top) : 0;
+	const cW = (rect && rect.width > 200) ? Math.round(rect.width) : innerW;
+	const cH = (rect && rect.height > 200) ? Math.round(rect.height) : innerH;
 	return {
-		originX: (window.screenX || 0) + chromeLeft,
-		originY: (window.screenY || 0) + chromeTop,
-		viewW: window.innerWidth || 1920,
-		viewH: window.innerHeight || 945
+		originX: (window.screenX || 0) + borderLeft + cLeft,
+		originY: (window.screenY || 0) + chromeTop + cTop,
+		viewW: cW,
+		viewH: cH
 	};
+};
+
+PmCb.checkViewportReadyForCalib = function () {
+	const innerW = window.innerWidth || 0;
+	const outerW = window.outerWidth || 0;
+	if (outerW > 0 && innerW > 0 && (outerW - innerW) > 60) {
+		return { ok: false, error: 'Zavři nejprve boční panel F12 (DevTools), aby mělo plátno hry plnou šířku.' };
+	}
+	const availW = (window.screen && window.screen.availWidth) ? window.screen.availWidth : 1920;
+	if (availW >= 1500 && outerW > 0 && outerW < (availW - 80)) {
+		return { ok: false, error: 'Maximalizuj nejprve okno prohlížeče přes celou obrazovku.' };
+	}
+	return { ok: true };
 };
 
 PmCb.isScreenPointSafe = function (screenX, screenY) {
