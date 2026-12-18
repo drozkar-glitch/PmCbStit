@@ -345,10 +345,10 @@ PmCb.extractBuildingRpcProvinceId = function (data, postData) {
 	return null;
 };
 
-PmCb.handleBuildingServiceEvent = function (data, postData) {
+PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 	if (!data) return;
 	const mth = String(data.requestMethod || '').toLowerCase();
-	const rd = data.responseData;
+	const rd = (data.responseData !== undefined) ? data.responseData : (isWs ? data : undefined);
 	const pid = PmCb.extractBuildingRpcProvinceId(data, postData);
 
 	if (PmCb.isRpcErrorPayload(rd)) {
@@ -361,13 +361,17 @@ PmCb.handleBuildingServiceEvent = function (data, postData) {
 
 	const prov = (pid !== null) ? PmCb.state.provinces[pid] : null;
 	if (prov) {
+		let hasExplicitSlots = false;
 		if (Array.isArray(rd) && (mth.indexOf('placed') >= 0 || mth.indexOf('province') >= 0)) {
 			prov.usedBuildingSlots = rd.length;
+			hasExplicitSlots = true;
 		} else if (rd && typeof rd === 'object') {
 			if (typeof rd.usedBuildingSlots === 'number') {
 				prov.usedBuildingSlots = rd.usedBuildingSlots;
+				hasExplicitSlots = true;
 			} else if (Array.isArray(rd.placedBuildings)) {
 				prov.usedBuildingSlots = rd.placedBuildings.length;
+				hasExplicitSlots = true;
 			}
 		}
 
@@ -375,12 +379,40 @@ PmCb.handleBuildingServiceEvent = function (data, postData) {
 			mth.indexOf('get') < 0 && mth.indexOf('cancel') < 0 && mth.indexOf('remove') < 0;
 		const isRemoveAction = mth.indexOf('remove') >= 0 || mth.indexOf('delete') >= 0 || mth.indexOf('cancel') >= 0 || mth.indexOf('sell') >= 0;
 
+		const nowMs = Date.now();
+		const chan = isWs ? 'ws' : 'http';
+		if (!PmCb.state._recentBuildRpc) PmCb.state._recentBuildRpc = {};
+
 		if (isPlaceAction) {
-			if (!(rd && typeof rd === 'object' && (typeof rd.usedBuildingSlots === 'number' || Array.isArray(rd.placedBuildings)))) {
-				const maxCap = Math.max(2, Number(prov.totalBuildingSlots) || 2);
-				prov.usedBuildingSlots = Math.min(maxCap, (Number(prov.usedBuildingSlots) || 0) + 1);
+			const bKey = (rd && typeof rd === 'object' && (rd.slotId !== undefined || rd.buildingId !== undefined || rd.id !== undefined))
+				? String(rd.slotId ?? rd.buildingId ?? rd.id)
+				: '';
+			const prevEvt = PmCb.state._recentBuildRpc[pid];
+			const dt = prevEvt ? (nowMs - prevEvt.at) : 999999;
+			const isEchoDup = Boolean(
+				prevEvt &&
+				prevEvt.kind === 'place' && (
+					(bKey && prevEvt.bKey && bKey === prevEvt.bKey && dt < 2500) ||
+					(prevEvt.chan !== chan && dt < 650) ||
+					(prevEvt.chan === chan && dt < 190)
+				)
+			);
+
+			if (!isEchoDup) {
+				if (!hasExplicitSlots) {
+					const maxCap = Math.max(2, Number(prov.totalBuildingSlots) || 2);
+					prov.usedBuildingSlots = Math.min(maxCap, (Number(prov.usedBuildingSlots) || 0) + 1);
+				}
+				PmCb.state.sessionCampsBuilt = (PmCb.state.sessionCampsBuilt || 0) + 1;
+				PmCb.state._recentBuildRpc[pid] = {
+					at: nowMs,
+					chan,
+					kind: 'place',
+					bKey,
+					slots: prov.usedBuildingSlots
+				};
 			}
-			PmCb.state.sessionCampsBuilt = (PmCb.state.sessionCampsBuilt || 0) + 1;
+
 			const want = Math.min(2, Number(prov.totalBuildingSlots) || 0);
 			if (want > 0 && prov.usedBuildingSlots >= want) {
 				PmCb.markBuildChecked(pid, 300000);
@@ -390,8 +422,24 @@ PmCb.handleBuildingServiceEvent = function (data, postData) {
 				}
 			}
 		} else if (isRemoveAction) {
-			if (!(rd && typeof rd === 'object' && (typeof rd.usedBuildingSlots === 'number' || Array.isArray(rd.placedBuildings)))) {
-				prov.usedBuildingSlots = Math.max(0, (Number(prov.usedBuildingSlots) || 1) - 1);
+			const prevRem = PmCb.state._recentBuildRpc[pid];
+			const dtRem = prevRem ? (nowMs - prevRem.at) : 999999;
+			const isRemDup = Boolean(
+				prevRem &&
+				prevRem.kind === 'remove' &&
+				((prevRem.chan !== chan && dtRem < 650) || (prevRem.chan === chan && dtRem < 190))
+			);
+			if (!isRemDup) {
+				if (!hasExplicitSlots) {
+					prov.usedBuildingSlots = Math.max(0, (Number(prov.usedBuildingSlots) || 1) - 1);
+				}
+				PmCb.state._recentBuildRpc[pid] = {
+					at: nowMs,
+					chan,
+					kind: 'remove',
+					bKey: '',
+					slots: prov.usedBuildingSlots
+				};
 			}
 			if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
 		}
@@ -921,10 +969,10 @@ PmCb.attachProxyHooks = function () {
 	});
 
 	fh.proxy.addHandler('GuildBattlegroundBuildingService', 'all', (data, postData) => {
-		PmCb.handleBuildingServiceEvent(data, postData);
+		PmCb.handleBuildingServiceEvent(data, postData, false);
 	});
 	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundBuildingService', (data) => {
-		PmCb.handleBuildingServiceEvent(data, null);
+		PmCb.handleBuildingServiceEvent(data, null, true);
 	});
 
 	const onWsSignal = (data) => {
