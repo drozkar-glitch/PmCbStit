@@ -9,7 +9,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.2.1';
+PmCb.VERSION = '1.3.0';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -149,7 +149,10 @@ PmCb.importCalibJson = function (rawText) {
 
 PmCb.state = {
 	armed: false,
-	userPaused: false,
+	userPaused: true,
+	userArmSeq: 0,
+	foughtPidsRecent: {},
+	pendingCampPids: {},
 	activeMap: 'main',
 	mapId: null,
 	ownParticipantId: null,
@@ -907,10 +910,64 @@ if (typeof PmCb.settings === 'object' && PmCb.settings) {
 	if (typeof PmCb.settings.campCutoffSeasonEnd !== 'number') PmCb.settings.campCutoffSeasonEnd = 0;
 }
 
+PmCb.RECENT_FIGHT_CAMP_WINDOW_MS = 30 * 60 * 1000;
+
+PmCb.noteFoughtProvince = function (provId) {
+	if (provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid) || pid < 0) return;
+	if (!PmCb.state.foughtPidsRecent) PmCb.state.foughtPidsRecent = {};
+	PmCb.state.foughtPidsRecent[pid] = Date.now();
+};
+
+PmCb.clearPendingCamp = function (provId, clearRecentFight) {
+	if (provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid)) return;
+	if (PmCb.state.pendingCampPids) delete PmCb.state.pendingCampPids[pid];
+	if (clearRecentFight !== false && PmCb.state.foughtPidsRecent) {
+		delete PmCb.state.foughtPidsRecent[pid];
+	}
+};
+
+PmCb.wasRecentlyFoughtProvince = function (provId) {
+	if (provId === null || provId === undefined) return false;
+	const pid = Number(provId);
+	const ts = PmCb.state.foughtPidsRecent && PmCb.state.foughtPidsRecent[pid];
+	return Boolean(ts && (Date.now() - ts) <= PmCb.RECENT_FIGHT_CAMP_WINDOW_MS);
+};
+
+PmCb.enqueuePostBattleCamp = function (provId) {
+	if (provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid) || pid < 0) return;
+	const prov = PmCb.state.provinces && PmCb.state.provinces[pid];
+	if (prov) {
+		if (prov.isSpawnSpot) {
+			PmCb.clearPendingCamp(pid, true);
+			return;
+		}
+		const total = Number(prov.totalBuildingSlots) || 0;
+		const want = Math.min(2, total);
+		const used = Number(prov.usedBuildingSlots) || 0;
+		if (total <= 0 || used >= want) {
+			PmCb.clearPendingCamp(pid, true);
+			return;
+		}
+	}
+	if (!PmCb.state.pendingCampPids) PmCb.state.pendingCampPids = {};
+	if (!PmCb.state.pendingCampPids[pid]) {
+		PmCb.state.pendingCampPids[pid] = Date.now();
+	}
+	if (PmCb.state.foughtPidsRecent) delete PmCb.state.foughtPidsRecent[pid];
+	if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
+};
+
 PmCb.markBuildChecked = function (provId, cooldownMs) {
 	if (provId === null || provId === undefined) return;
 	const pid = Number(provId);
 	if (!Number.isFinite(pid)) return;
+	PmCb.clearPendingCamp(pid, true);
 	if (!PmCb.state.buildCheckedUntil) PmCb.state.buildCheckedUntil = {};
 	PmCb.state.buildCheckedUntil[pid] = Date.now() + (Number(cooldownMs) || 240000);
 };
@@ -1152,6 +1209,23 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		usedBuildingSlots = 0;
 	} else {
 		usedBuildingSlots = prev.usedBuildingSlots ?? 0;
+	}
+
+	if (ownerChanged) {
+		if (PmCb.state.ownParticipantId !== null && ownerId === PmCb.state.ownParticipantId) {
+			if (PmCb.wasRecentlyFoughtProvince(pid)) {
+				const wantNew = Math.min(2, Number(totalBuildingSlots) || 0);
+				if (!Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot) && wantNew > 0 && usedBuildingSlots < wantNew) {
+					if (!PmCb.state.pendingCampPids) PmCb.state.pendingCampPids = {};
+					if (!PmCb.state.pendingCampPids[pid]) PmCb.state.pendingCampPids[pid] = Date.now();
+				}
+				if (PmCb.state.foughtPidsRecent) delete PmCb.state.foughtPidsRecent[pid];
+			}
+		} else {
+			PmCb.clearPendingCamp(pid, false);
+		}
+	} else if (totalBuildingSlots <= 0 || usedBuildingSlots >= Math.min(2, totalBuildingSlots)) {
+		PmCb.clearPendingCamp(pid, false);
 	}
 
 	return {
@@ -1554,9 +1628,21 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 	if (dto.action === 'province_conquered') {
 		if (typeof dto.provinceId === 'number') {
 			delete PmCb.state.signals[dto.provinceId];
+			if (
+				(dto.participantId === undefined || dto.participantId === PmCb.state.ownParticipantId) &&
+				PmCb.wasRecentlyFoughtProvince(dto.provinceId)
+			) {
+				PmCb.enqueuePostBattleCamp(dto.provinceId);
+			}
 		} else {
 			for (const [k, prov] of Object.entries(PmCb.state.provinces)) {
-				if (prov && prov.ownerId === PmCb.state.ownParticipantId) delete PmCb.state.signals[Number(k) || 0];
+				const numK = Number(k) || 0;
+				if (prov && prov.ownerId === PmCb.state.ownParticipantId) {
+					delete PmCb.state.signals[numK];
+					if (PmCb.wasRecentlyFoughtProvince(numK)) {
+						PmCb.enqueuePostBattleCamp(numK);
+					}
+				}
 			}
 		}
 		return;
@@ -1688,6 +1774,7 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 		PmCb.state.misclickCount = 0;
 		PmCb.state.manualProvinceId = null;
 		PmCb.state.pendingManualDetect = false;
+		PmCb.noteFoughtProvince(targetPid);
 		PmCb.state.activeTargetId = targetPid;
 		PmCb.state.engagedProvinceId = targetPid;
 		PmCb.state.phase = 'FIGHT';
@@ -1716,6 +1803,7 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 			PmCb.state.misclickCount = 0;
 			PmCb.state.manualProvinceId = previewPid;
 			PmCb.state.pendingManualDetect = false;
+			PmCb.noteFoughtProvince(previewPid);
 			PmCb.state.activeTargetId = previewPid;
 			PmCb.state.engagedProvinceId = previewPid;
 			PmCb.state.phase = 'FIGHT';
@@ -1915,6 +2003,8 @@ PmCb.attachProxyHooks = function () {
 			if (rd.battleType?.type === 'battleground' || foughtPid !== null || PmCb.state.activeMap === 'gg') {
 				PmCb.state.sessionFights += 1;
 				PmCb.state.lastBattleAt = Date.now();
+				const trackPid = (foughtPid !== null) ? foughtPid : (PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId);
+				if (trackPid !== null && trackPid !== undefined) PmCb.noteFoughtProvince(trackPid);
 				if (PmCb.isRecentlyClosedPid(foughtPid)) return;
 
 				if (rd.isAutoBattle === false || rd.state?.winnerBit === 2) {
@@ -2006,9 +2096,41 @@ PmCb.FIGHT_IDLE_RESET_MS = 9500;
 PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
 
 PmCb.CAMP_MAX_SLOTS = 2;
-PmCb.BUILD_MIN_IDLE_SEC = 24.0;
-PmCb.BUILD_ABORT_SEC = 15.0;
-PmCb.BUILD_WINDOW_MS = 6500;
+PmCb.BUILD_MIN_IDLE_SEC = 18.0;
+PmCb.BUILD_ABORT_SEC = 14.0;
+PmCb.BUILD_WINDOW_MS = 9000;
+
+PmCb.enqueuePostBattleCamp = function (provId) {
+	if (provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid) || pid < 0) return;
+	const prov = PmCb.state.provinces && PmCb.state.provinces[pid];
+	if (prov) {
+		if (prov.isSpawnSpot) {
+			if (typeof PmCb.clearPendingCamp === 'function') PmCb.clearPendingCamp(pid, true);
+			return;
+		}
+		const total = Number(prov.totalBuildingSlots) || 0;
+		if (prov.totalBuildingSlots !== undefined && total <= 0) {
+			if (typeof PmCb.clearPendingCamp === 'function') PmCb.clearPendingCamp(pid, true);
+			return;
+		}
+		if (PmCb.state.ownParticipantId !== null && prov.ownerId === PmCb.state.ownParticipantId) {
+			const want = Math.min(PmCb.CAMP_MAX_SLOTS, total);
+			const used = Number(prov.usedBuildingSlots) || 0;
+			if (want <= 0 || used >= want) {
+				if (typeof PmCb.clearPendingCamp === 'function') PmCb.clearPendingCamp(pid, true);
+				return;
+			}
+			if (PmCb.state.foughtPidsRecent) delete PmCb.state.foughtPidsRecent[pid];
+		}
+	}
+	if (!PmCb.state.pendingCampPids) PmCb.state.pendingCampPids = {};
+	if (!PmCb.state.pendingCampPids[pid]) {
+		PmCb.state.pendingCampPids[pid] = Date.now();
+	}
+	if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
+};
 PmCb.BUILD_RETRY_COOLDOWN_MS = 240000;
 
 PmCb.nowSecForAutopilot = function () {
@@ -2188,17 +2310,40 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 	const ownId = PmCb.state.ownParticipantId;
 	const mapId = PmCb.state.mapId;
 	if (ownId === null || ownId === undefined || !mapId) return [];
+	const pending = PmCb.state.pendingCampPids || {};
+	const pendingIds = Object.keys(pending);
+	if (pendingIds.length === 0) return [];
 	const tNow = nowMs || Date.now();
 	const cooldowns = PmCb.state.buildCheckedUntil || {};
 	const list = [];
 
-	for (const prov of Object.values(PmCb.state.provinces)) {
-		if (!prov || prov.isSpawnSpot || prov.ownerId !== ownId) continue;
+	for (const rawPid of pendingIds) {
+		const pid = Number(rawPid);
+		const queuedAt = Number(pending[rawPid]) || 0;
+		const prov = PmCb.state.provinces[pid];
+		if (!prov) {
+			if ((tNow - queuedAt) > 12000) delete pending[rawPid];
+			continue;
+		}
+		if (prov.isSpawnSpot) {
+			delete pending[rawPid];
+			continue;
+		}
+		if (prov.ownerId !== ownId) {
+			if ((tNow - queuedAt) > 8000) delete pending[rawPid];
+			continue;
+		}
 		const totalSlots = Number(prov.totalBuildingSlots) || 0;
 		const wantSlots = Math.min(PmCb.CAMP_MAX_SLOTS, totalSlots);
 		const usedSlots = Number(prov.usedBuildingSlots) || 0;
-		if (wantSlots <= 0 || usedSlots >= wantSlots) continue;
-		if (cooldowns[prov.id] && tNow < cooldowns[prov.id]) continue;
+		if (wantSlots <= 0 || usedSlots >= wantSlots) {
+			delete pending[rawPid];
+			continue;
+		}
+		if (cooldowns[prov.id] && tNow < cooldowns[prov.id]) {
+			delete pending[rawPid];
+			continue;
+		}
 
 		const meta = PmCb.getSectorMeta(mapId, prov.id);
 		if (!meta || !Array.isArray(meta.connections)) continue;
@@ -2251,6 +2396,11 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 };
 
 PmCb.finishActiveBuild = function (reason) {
+	const prevBuildId = PmCb.state.activeBuildTargetId;
+	if (prevBuildId !== null && prevBuildId !== undefined && reason !== 'PREDNOST_TERCE' && reason !== 'PREDNOST_BOJE') {
+		if (typeof PmCb.clearPendingCamp === 'function') PmCb.clearPendingCamp(prevBuildId, true);
+		else if (PmCb.state.pendingCampPids) delete PmCb.state.pendingCampPids[prevBuildId];
+	}
 	PmCb.state.activeBuildTargetId = null;
 	PmCb.state.buildStartedAt = 0;
 	PmCb.state.lastAutoActionAt = Date.now();
@@ -2270,22 +2420,19 @@ PmCb.toggleAutoBuildCamps = function () {
 	PmCb.playTone('calib');
 	if (PmCb.settings.autoBuildCamps) {
 		PmCb.state.buildCheckedUntil = {};
-		if (PmCb.state.phase === 'STOPPED' && String(PmCb.state.stopReason).startsWith('OSLABENI')) {
-			PmCb.state.armed = true;
-			PmCb.state.userPaused = false;
-			PmCb.state.stopReason = '';
-			PmCb.state.phase = 'SCANNING';
+	} else {
+		PmCb.state.pendingCampPids = {};
+		if (PmCb.state.phase === 'BUILD') {
+			if (PmCb.isOverAttritionLimit()) {
+				PmCb.disarmWithStop(
+					`OSLABENI_${PmCb.state.attrition}`,
+					`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
+				);
+			} else {
+				PmCb.finishActiveBuild('OBLEHY_VYP');
+			}
+			return;
 		}
-	} else if (PmCb.state.phase === 'BUILD') {
-		if (PmCb.isOverAttritionLimit()) {
-			PmCb.disarmWithStop(
-				`OSLABENI_${PmCb.state.attrition}`,
-				`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition}`
-			);
-		} else {
-			PmCb.finishActiveBuild('OBLEHY_VYP');
-		}
-		return;
 	}
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
@@ -2297,6 +2444,16 @@ PmCb.triggerCloseAndNext = function (reason) {
 	if (closedPid !== null && closedPid !== undefined) {
 		PmCb.state.lastClosedPid = closedPid;
 		PmCb.state.lastClosedAt = Date.now();
+		if (wasFighting && typeof PmCb.noteFoughtProvince === 'function') {
+			PmCb.noteFoughtProvince(closedPid);
+		}
+		const cProv = PmCb.state.provinces && PmCb.state.provinces[closedPid];
+		if (
+			(reason === 'DOBYTO' || (cProv && PmCb.state.ownParticipantId !== null && cProv.ownerId === PmCb.state.ownParticipantId)) &&
+			(wasFighting || (typeof PmCb.wasRecentlyFoughtProvince === 'function' && PmCb.wasRecentlyFoughtProvince(closedPid)))
+		) {
+			PmCb.enqueuePostBattleCamp(closedPid);
+		}
 	}
 	PmCb.state.activeTargetId = null;
 	PmCb.state.activeBuildTargetId = null;
@@ -2394,10 +2551,13 @@ PmCb.toggleFightUnmarked = function () {
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
 };
 
-PmCb.toggleArmed = function (forceState) {
+PmCb.toggleArmed = function (forceState, fromBridgePatch) {
 	const next = (typeof forceState === 'boolean') ? forceState : !PmCb.state.armed;
 	PmCb.state.calibWizard.active = false;
 	PmCb.state.testOverride = null;
+	if (!fromBridgePatch) {
+		PmCb.state.userArmSeq = (PmCb.state.userArmSeq || 0) + 1;
+	}
 
 	if (!next) {
 		PmCb.state.armed = false;
@@ -2409,8 +2569,9 @@ PmCb.toggleArmed = function (forceState) {
 		PmCb.state.engagedProvinceId = null;
 		PmCb.state.manualProvinceId = null;
 		PmCb.state.pendingManualDetect = false;
-		PmCb.state.statusText = 'Hlídač pozastaven (AHK F9 nebude klikat)';
+		PmCb.state.statusText = 'Hlídač pozastaven — zapni tlačítkem níže nebo klávesou F9';
 		PmCb.setTitleCommand('IDLE');
+		if (!fromBridgePatch && typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
 		return;
 	}
@@ -2428,6 +2589,7 @@ PmCb.toggleArmed = function (forceState) {
 		const pid = PmCb.state.lastPreviewProvinceId;
 		const chk = PmCb.checkProvinceEligibility(pid, null, { allowWithoutFocus: true });
 		if (chk.ok) {
+			if (typeof PmCb.noteFoughtProvince === 'function') PmCb.noteFoughtProvince(pid);
 			PmCb.state.manualProvinceId = pid;
 			PmCb.state.activeTargetId = pid;
 			PmCb.state.engagedProvinceId = pid;
@@ -2435,6 +2597,7 @@ PmCb.toggleArmed = function (forceState) {
 			PmCb.state.fightEnteredAt = Date.now();
 			PmCb.state.lastBattleAt = 0;
 			PmCb.evaluateAutopilot();
+			if (!fromBridgePatch && typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 			if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
 			return;
 		}
@@ -2442,6 +2605,7 @@ PmCb.toggleArmed = function (forceState) {
 
 	PmCb.state.phase = 'SCANNING';
 	PmCb.evaluateAutopilot();
+	if (!fromBridgePatch && typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
 };
 
@@ -2495,6 +2659,9 @@ PmCb.evaluateAutopilot = function () {
 
 	if (!PmCb.state.armed) {
 		if (PmCb.state.phase !== 'STOPPED') {
+			if (PmCb.state.activeMap === 'gg' && (!PmCb.state.statusText || PmCb.state.statusText.indexOf('Čekám na vstup') >= 0)) {
+				PmCb.state.statusText = 'Hlídač pozastaven — zapni tlačítkem níže nebo klávesou F9';
+			}
 			PmCb.setTitleCommand('IDLE');
 		}
 		return;
@@ -2540,30 +2707,29 @@ PmCb.evaluateAutopilot = function () {
 		}
 
 		const calibOnly = PmCb.getMapCalibration(PmCb.state.mapId);
-		if (!calibOnly) {
-			const mName = PmCb.MAP_LABELS[PmCb.state.mapId] || PmCb.state.mapId;
-			PmCb.state.statusText = `🛡️ Limit osl. (${PmCb.state.attrition}/${PmCb.settings.maxAttrition}) — pro oblehy chybí kalibrace (${mName})`;
-			PmCb.setTitleCommand('IDLE:CHYBI_KALIBRACE');
-			return;
-		}
-
 		const limPrefix = `🏰 Limit osl. (${PmCb.state.attrition}/${PmCb.settings.maxAttrition}) • `;
-		if (PmCb.state.phase === 'BUILD') {
+		if (calibOnly && PmCb.state.phase === 'BUILD') {
 			PmCb.runBuildStepOrFinish(nowMs, limPrefix);
 			return;
 		}
 
-		const buildCandOnly = PmCb.getCampBuildCandidates(nowMs)[0];
+		const buildCandOnly = calibOnly ? PmCb.getCampBuildCandidates(nowMs)[0] : null;
 		if (buildCandOnly) {
 			PmCb.startNextCampBuild(buildCandOnly, nowMs, limPrefix);
 			return;
 		}
 
-		PmCb.state.phase = 'SCANNING';
-		PmCb.state.activeTargetId = null;
-		PmCb.state.activeBuildTargetId = null;
-		PmCb.state.statusText = `🛡️ Limit oslabení (${PmCb.state.attrition}/${PmCb.settings.maxAttrition}) — boje zastaveny, 🏰 hlídám jen oblehy`;
-		PmCb.setTitleCommand('IDLE:JEN_OBLEHY');
+		if (calibOnly && Object.keys(PmCb.state.pendingCampPids || {}).length > 0) {
+			PmCb.state.statusText = `${limPrefix}čekám na potvrzení dobytého sektoru pro stavbu tábora...`;
+			PmCb.setTitleCommand('WAIT:POTVRZENI_SEKTORU');
+			return;
+		}
+
+		PmCb.state.pendingCampPids = {};
+		PmCb.disarmWithStop(
+			`OSLABENI_${PmCb.state.attrition}`,
+			`STOP: Oslabení ${PmCb.state.attrition} dosáhlo limitu ${PmCb.settings.maxAttrition} (oblehy po bojích hotovy)`
+		);
 		return;
 	}
 
@@ -2661,6 +2827,7 @@ PmCb.evaluateAutopilot = function () {
 		if (PmCb.state.phase !== 'OPEN' || PmCb.state.activeTargetId !== readyTarget.id) {
 			PmCb.state.openStartedAt = nowMs;
 		}
+		if (typeof PmCb.noteFoughtProvince === 'function') PmCb.noteFoughtProvince(readyTarget.id);
 		PmCb.state.activeTargetId = readyTarget.id;
 		PmCb.state.phase = 'OPEN';
 		PmCb.state.lastAutoActionAt = nowMs;
@@ -2748,7 +2915,8 @@ PmCb.evaluateAutopilot = function () {
 		}
 	}
 
-	const campTag = PmCb.settings.autoBuildCamps ? ' + 🏰 oblehy OK' : '';
+	const qCamps = Object.keys(PmCb.state.pendingCampPids || {}).length;
+	const campTag = PmCb.settings.autoBuildCamps ? (qCamps > 0 ? ` + 🏰 čeká ${qCamps}` : ' + 🏰 po boji') : '';
 	PmCb.state.statusText = PmCb.settings.fightUnmarked
 		? (PmCb.settings.ignoreLimits
 			? `🔍 Hlídám mapu (♾️ vše otevřené${campTag}) — čekám na sousední sektor`
@@ -3556,6 +3724,8 @@ PmCb.buildDispecerPayload = function () {
 	return {
 		cmd,
 		armed: Boolean(st.armed),
+		userArmSeq: Number(st.userArmSeq) || 0,
+		pendingCampsCount: Object.keys(st.pendingCampPids || {}).length,
 		phase: st.phase || 'IDLE',
 		activeMap: st.activeMap || 'main',
 		mapId: st.mapId || '',
@@ -3599,7 +3769,7 @@ PmCb.applyDispecerPatch = function (patch) {
 		if (
 			PmCb.state.phase === 'STOPPED' &&
 			String(PmCb.state.stopReason || '').startsWith('OSLABENI') &&
-			(PmCb.state.attrition === null || PmCb.state.attrition < PmCb.settings.maxAttrition || PmCb.settings.autoBuildCamps)
+			(PmCb.state.attrition === null || PmCb.state.attrition < PmCb.settings.maxAttrition)
 		) {
 			PmCb.state.armed = true;
 			PmCb.state.userPaused = false;
@@ -3626,7 +3796,7 @@ PmCb.applyDispecerPatch = function (patch) {
 		else { PmCb.settings.autoBuildCamps = patch.autoBuildCamps; dirty = true; }
 	}
 	if (typeof patch.armed === 'boolean' && patch.armed !== Boolean(PmCb.state.armed)) {
-		if (typeof PmCb.toggleArmed === 'function') PmCb.toggleArmed(patch.armed);
+		if (typeof PmCb.toggleArmed === 'function') PmCb.toggleArmed(patch.armed, true);
 	}
 
 	if (dirty) {

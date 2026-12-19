@@ -3,7 +3,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.2.1';
+PmCb.VERSION = '1.3.0';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -143,7 +143,10 @@ PmCb.importCalibJson = function (rawText) {
 
 PmCb.state = {
 	armed: false,
-	userPaused: false,
+	userPaused: true,
+	userArmSeq: 0,
+	foughtPidsRecent: {},
+	pendingCampPids: {},
 	activeMap: 'main',
 	mapId: null,
 	ownParticipantId: null,

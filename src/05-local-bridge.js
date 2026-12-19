@@ -93,6 +93,8 @@ PmCb.buildDispecerPayload = function () {
 	return {
 		cmd,
 		armed: Boolean(st.armed),
+		userArmSeq: Number(st.userArmSeq) || 0,
+		pendingCampsCount: Object.keys(st.pendingCampPids || {}).length,
 		phase: st.phase || 'IDLE',
 		activeMap: st.activeMap || 'main',
 		mapId: st.mapId || '',
@@ -136,7 +138,7 @@ PmCb.applyDispecerPatch = function (patch) {
 		if (
 			PmCb.state.phase === 'STOPPED' &&
 			String(PmCb.state.stopReason || '').startsWith('OSLABENI') &&
-			(PmCb.state.attrition === null || PmCb.state.attrition < PmCb.settings.maxAttrition || PmCb.settings.autoBuildCamps)
+			(PmCb.state.attrition === null || PmCb.state.attrition < PmCb.settings.maxAttrition)
 		) {
 			PmCb.state.armed = true;
 			PmCb.state.userPaused = false;
@@ -163,7 +165,7 @@ PmCb.applyDispecerPatch = function (patch) {
 		else { PmCb.settings.autoBuildCamps = patch.autoBuildCamps; dirty = true; }
 	}
 	if (typeof patch.armed === 'boolean' && patch.armed !== Boolean(PmCb.state.armed)) {
-		if (typeof PmCb.toggleArmed === 'function') PmCb.toggleArmed(patch.armed);
+		if (typeof PmCb.toggleArmed === 'function') PmCb.toggleArmed(patch.armed, true);
 	}
 
 	if (dirty) {

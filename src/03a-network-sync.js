@@ -13,10 +13,64 @@ if (typeof PmCb.settings === 'object' && PmCb.settings) {
 	if (typeof PmCb.settings.campCutoffSeasonEnd !== 'number') PmCb.settings.campCutoffSeasonEnd = 0;
 }
 
+PmCb.RECENT_FIGHT_CAMP_WINDOW_MS = 30 * 60 * 1000;
+
+PmCb.noteFoughtProvince = function (provId) {
+	if (provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid) || pid < 0) return;
+	if (!PmCb.state.foughtPidsRecent) PmCb.state.foughtPidsRecent = {};
+	PmCb.state.foughtPidsRecent[pid] = Date.now();
+};
+
+PmCb.clearPendingCamp = function (provId, clearRecentFight) {
+	if (provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid)) return;
+	if (PmCb.state.pendingCampPids) delete PmCb.state.pendingCampPids[pid];
+	if (clearRecentFight !== false && PmCb.state.foughtPidsRecent) {
+		delete PmCb.state.foughtPidsRecent[pid];
+	}
+};
+
+PmCb.wasRecentlyFoughtProvince = function (provId) {
+	if (provId === null || provId === undefined) return false;
+	const pid = Number(provId);
+	const ts = PmCb.state.foughtPidsRecent && PmCb.state.foughtPidsRecent[pid];
+	return Boolean(ts && (Date.now() - ts) <= PmCb.RECENT_FIGHT_CAMP_WINDOW_MS);
+};
+
+PmCb.enqueuePostBattleCamp = function (provId) {
+	if (provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid) || pid < 0) return;
+	const prov = PmCb.state.provinces && PmCb.state.provinces[pid];
+	if (prov) {
+		if (prov.isSpawnSpot) {
+			PmCb.clearPendingCamp(pid, true);
+			return;
+		}
+		const total = Number(prov.totalBuildingSlots) || 0;
+		const want = Math.min(2, total);
+		const used = Number(prov.usedBuildingSlots) || 0;
+		if (total <= 0 || used >= want) {
+			PmCb.clearPendingCamp(pid, true);
+			return;
+		}
+	}
+	if (!PmCb.state.pendingCampPids) PmCb.state.pendingCampPids = {};
+	if (!PmCb.state.pendingCampPids[pid]) {
+		PmCb.state.pendingCampPids[pid] = Date.now();
+	}
+	if (PmCb.state.foughtPidsRecent) delete PmCb.state.foughtPidsRecent[pid];
+	if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
+};
+
 PmCb.markBuildChecked = function (provId, cooldownMs) {
 	if (provId === null || provId === undefined) return;
 	const pid = Number(provId);
 	if (!Number.isFinite(pid)) return;
+	PmCb.clearPendingCamp(pid, true);
 	if (!PmCb.state.buildCheckedUntil) PmCb.state.buildCheckedUntil = {};
 	PmCb.state.buildCheckedUntil[pid] = Date.now() + (Number(cooldownMs) || 240000);
 };
@@ -258,6 +312,23 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		usedBuildingSlots = 0;
 	} else {
 		usedBuildingSlots = prev.usedBuildingSlots ?? 0;
+	}
+
+	if (ownerChanged) {
+		if (PmCb.state.ownParticipantId !== null && ownerId === PmCb.state.ownParticipantId) {
+			if (PmCb.wasRecentlyFoughtProvince(pid)) {
+				const wantNew = Math.min(2, Number(totalBuildingSlots) || 0);
+				if (!Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot) && wantNew > 0 && usedBuildingSlots < wantNew) {
+					if (!PmCb.state.pendingCampPids) PmCb.state.pendingCampPids = {};
+					if (!PmCb.state.pendingCampPids[pid]) PmCb.state.pendingCampPids[pid] = Date.now();
+				}
+				if (PmCb.state.foughtPidsRecent) delete PmCb.state.foughtPidsRecent[pid];
+			}
+		} else {
+			PmCb.clearPendingCamp(pid, false);
+		}
+	} else if (totalBuildingSlots <= 0 || usedBuildingSlots >= Math.min(2, totalBuildingSlots)) {
+		PmCb.clearPendingCamp(pid, false);
 	}
 
 	return {
@@ -660,9 +731,21 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 	if (dto.action === 'province_conquered') {
 		if (typeof dto.provinceId === 'number') {
 			delete PmCb.state.signals[dto.provinceId];
+			if (
+				(dto.participantId === undefined || dto.participantId === PmCb.state.ownParticipantId) &&
+				PmCb.wasRecentlyFoughtProvince(dto.provinceId)
+			) {
+				PmCb.enqueuePostBattleCamp(dto.provinceId);
+			}
 		} else {
 			for (const [k, prov] of Object.entries(PmCb.state.provinces)) {
-				if (prov && prov.ownerId === PmCb.state.ownParticipantId) delete PmCb.state.signals[Number(k) || 0];
+				const numK = Number(k) || 0;
+				if (prov && prov.ownerId === PmCb.state.ownParticipantId) {
+					delete PmCb.state.signals[numK];
+					if (PmCb.wasRecentlyFoughtProvince(numK)) {
+						PmCb.enqueuePostBattleCamp(numK);
+					}
+				}
 			}
 		}
 		return;
@@ -794,6 +877,7 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 		PmCb.state.misclickCount = 0;
 		PmCb.state.manualProvinceId = null;
 		PmCb.state.pendingManualDetect = false;
+		PmCb.noteFoughtProvince(targetPid);
 		PmCb.state.activeTargetId = targetPid;
 		PmCb.state.engagedProvinceId = targetPid;
 		PmCb.state.phase = 'FIGHT';
@@ -822,6 +906,7 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 			PmCb.state.misclickCount = 0;
 			PmCb.state.manualProvinceId = previewPid;
 			PmCb.state.pendingManualDetect = false;
+			PmCb.noteFoughtProvince(previewPid);
 			PmCb.state.activeTargetId = previewPid;
 			PmCb.state.engagedProvinceId = previewPid;
 			PmCb.state.phase = 'FIGHT';
@@ -1021,6 +1106,8 @@ PmCb.attachProxyHooks = function () {
 			if (rd.battleType?.type === 'battleground' || foughtPid !== null || PmCb.state.activeMap === 'gg') {
 				PmCb.state.sessionFights += 1;
 				PmCb.state.lastBattleAt = Date.now();
+				const trackPid = (foughtPid !== null) ? foughtPid : (PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId);
+				if (trackPid !== null && trackPid !== undefined) PmCb.noteFoughtProvince(trackPid);
 				if (PmCb.isRecentlyClosedPid(foughtPid)) return;
 
 				if (rd.isAutoBattle === false || rd.state?.winnerBit === 2) {
