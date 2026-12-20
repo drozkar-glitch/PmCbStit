@@ -969,6 +969,55 @@ PmCb.enqueuePostBattleCamp = function (provId) {
 	if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
 };
 
+PmCb.applyProvinceConqueredDto = function (dto) {
+	if (!dto || typeof dto !== 'object') return;
+	const rawPid = (typeof dto.provinceId === 'number') ? dto.provinceId : dto.province?.id;
+	const cPid = (typeof rawPid === 'number' && Number.isFinite(rawPid) && rawPid >= 0) ? rawPid : null;
+	const newOwner = (typeof dto.participantId === 'number' && Number.isFinite(dto.participantId))
+		? dto.participantId
+		: null;
+	const minLockSec = PmCb.getAccurateNowSec() + 120;
+
+	if (cPid !== null) {
+		delete PmCb.state.signals[cPid];
+		const prov = PmCb.state.provinces && PmCb.state.provinces[cPid];
+		if (prov) {
+			prov.conquestProgress = [];
+			if (!prov.lockedUntil || prov.lockedUntil < minLockSec) {
+				prov.lockedUntil = minLockSec;
+			}
+			if (newOwner !== null && prov.ownerId !== newOwner) {
+				prov.ownerId = newOwner;
+				prov.usedBuildingSlots = 0;
+				prov._awaitingPostConquestDto = true;
+				if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[cPid];
+				if (PmCb.state._recentProvSlotSync) delete PmCb.state._recentProvSlotSync[cPid];
+				if (PmCb.state.ownParticipantId !== null && newOwner === PmCb.state.ownParticipantId) {
+					prov.gainAttritionChance = 0;
+				} else {
+					PmCb.clearPendingCamp(cPid, false);
+				}
+			}
+		}
+		const isOwnConquest = (newOwner !== null && PmCb.state.ownParticipantId !== null)
+			? (newOwner === PmCb.state.ownParticipantId)
+			: (newOwner === null && PmCb.wasRecentlyFoughtProvince(cPid));
+		if (isOwnConquest && PmCb.wasRecentlyFoughtProvince(cPid)) {
+			PmCb.enqueuePostBattleCamp(cPid);
+		}
+	} else {
+		for (const [k, prov] of Object.entries(PmCb.state.provinces)) {
+			const numK = Number(k) || 0;
+			if (prov && prov.ownerId === PmCb.state.ownParticipantId) {
+				delete PmCb.state.signals[numK];
+				if (PmCb.wasRecentlyFoughtProvince(numK)) {
+					PmCb.enqueuePostBattleCamp(numK);
+				}
+			}
+		}
+	}
+};
+
 PmCb.markBuildChecked = function (provId, cooldownMs) {
 	if (provId === null || provId === undefined) return;
 	const pid = Number(provId);
@@ -1191,8 +1240,13 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	const ownerUnchanged = (prev.ownerId === undefined || ownerId === prev.ownerId);
 	const liveFightsLanding = Array.isArray(raw.conquestProgress) && ownerUnchanged && nextSum > prevSum;
 
+	const reachedMaxProgress = Array.isArray(conquestProgress) && conquestProgress.some(
+		(e) => e && typeof e.maxProgress === 'number' && e.maxProgress > 0 && typeof e.progress === 'number' && e.progress >= e.maxProgress
+	);
+
 	let lockedUntil;
 	if ('lockedUntil' in raw) lockedUntil = raw.lockedUntil;
+	else if (reachedMaxProgress && ownerUnchanged) lockedUntil = Math.max(Number(prev.lockedUntil) || 0, PmCb.getAccurateNowSec() + 60);
 	else if (isFullDto || liveFightsLanding) lockedUntil = undefined;
 	else lockedUntil = prev.lockedUntil;
 
@@ -1208,6 +1262,7 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 
 	const prevSlots = Number(prev.usedBuildingSlots) || 0;
 	const hasExplicitSlotsInDto = (typeof raw.usedBuildingSlots === 'number') || Array.isArray(raw.placedBuildings);
+	const wasAwaitingPostConquest = Boolean(prev._awaitingPostConquestDto);
 	let usedBuildingSlots;
 	if (typeof raw.usedBuildingSlots === 'number') {
 		usedBuildingSlots = raw.usedBuildingSlots;
@@ -1220,7 +1275,7 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	}
 
 	if (!PmCb.state._recentProvSlotSync) PmCb.state._recentProvSlotSync = {};
-	if (isInitialLoad || ownerChanged) {
+	if (isInitialLoad || ownerChanged || wasAwaitingPostConquest) {
 		delete PmCb.state._recentProvSlotSync[pid];
 	} else if (hasExplicitSlotsInDto && usedBuildingSlots !== prevSlots) {
 		PmCb.state._recentProvSlotSync[pid] = {
@@ -1249,6 +1304,8 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		PmCb.clearPendingCamp(pid, false);
 	}
 
+	const keepAwaitingConquestDto = wasAwaitingPostConquest && !isFullDto && !hasExplicitSlotsInDto && !ownerChanged;
+
 	return {
 		id: pid,
 		short: meta ? meta.short : (raw.title || ('S' + pid)),
@@ -1259,7 +1316,8 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		conquestProgress,
 		isSpawnSpot: Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot),
 		totalBuildingSlots,
-		usedBuildingSlots
+		usedBuildingSlots,
+		_awaitingPostConquestDto: keepAwaitingConquestDto
 	};
 };
 
@@ -1665,29 +1723,11 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 		return;
 	}
 	if (!dto || typeof dto !== 'object') return;
-	if (dto.participantId !== undefined && PmCb.state.ownParticipantId !== null && dto.participantId !== PmCb.state.ownParticipantId) {
+	if (dto.action === 'province_conquered') {
+		PmCb.applyProvinceConqueredDto(dto);
 		return;
 	}
-	if (dto.action === 'province_conquered') {
-		if (typeof dto.provinceId === 'number') {
-			delete PmCb.state.signals[dto.provinceId];
-			if (
-				(dto.participantId === undefined || dto.participantId === PmCb.state.ownParticipantId) &&
-				PmCb.wasRecentlyFoughtProvince(dto.provinceId)
-			) {
-				PmCb.enqueuePostBattleCamp(dto.provinceId);
-			}
-		} else {
-			for (const [k, prov] of Object.entries(PmCb.state.provinces)) {
-				const numK = Number(k) || 0;
-				if (prov && prov.ownerId === PmCb.state.ownParticipantId) {
-					delete PmCb.state.signals[numK];
-					if (PmCb.wasRecentlyFoughtProvince(numK)) {
-						PmCb.enqueuePostBattleCamp(numK);
-					}
-				}
-			}
-		}
+	if (dto.participantId !== undefined && PmCb.state.ownParticipantId !== null && dto.participantId !== PmCb.state.ownParticipantId) {
 		return;
 	}
 	const isSigObj = (typeof dto.__class__ === 'string' && dto.__class__.indexOf('Signal') >= 0) ||
@@ -1724,6 +1764,13 @@ PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 			for (const item of sigData) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
 		}
 	} else if (typeof sigData === 'object') {
+		if (sigData.action === 'province_conquered') {
+			PmCb.applyProvinceConqueredDto(sigData);
+			PmCb.reactIfActiveSignalBlocked();
+			PmCb.evaluateAutopilot();
+			if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+			return;
+		}
 		if (sigData.participantId !== undefined && PmCb.state.ownParticipantId !== null && sigData.participantId !== PmCb.state.ownParticipantId) {
 			return;
 		}
@@ -1962,6 +2009,8 @@ PmCb.attachProxyHooks = function () {
 		else if (mth === 'getPlayerParticipant') PmCb.ingestPlayerParticipant(rd);
 		else if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
 			PmCb.ingestProvincesArray(rd);
+		} else if (rd?.action === 'province_conquered' || (Array.isArray(rd) && rd.some((x) => x?.action === 'province_conquered'))) {
+			PmCb.ingestSignalUpdate(rd, mth);
 		} else if (String(mth || '').toLowerCase().indexOf('signal') >= 0) {
 			PmCb.ingestSignalUpdate(rd, mth);
 		} else if (rd && (rd.__class__ === 'GuildBattlegroundPlayerParticipant' || rd.attrition || typeof rd.activeTrial === 'number')) {
@@ -1976,7 +2025,7 @@ PmCb.attachProxyHooks = function () {
 		if (rd && typeof rd === 'object' && !Array.isArray(rd)) PmCb.ingestSeasonEndFromDto(rd);
 		if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
 			PmCb.ingestProvincesArray(rd);
-		} else if (mth === 'getAction' && rd?.action === 'province_conquered') {
+		} else if (rd?.action === 'province_conquered' || (Array.isArray(rd) && rd.some((x) => x?.action === 'province_conquered'))) {
 			PmCb.ingestSignalUpdate(rd, mth);
 		} else if (
 			String(mth || '').toLowerCase().indexOf('signal') >= 0 ||
