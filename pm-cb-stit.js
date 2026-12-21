@@ -2432,6 +2432,7 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 			delete pending[rawPid];
 			continue;
 		}
+		if (prov._awaitingPostConquestDto && (tNow - queuedAt) < 6000) continue;
 		if (cooldowns[prov.id] && tNow < cooldowns[prov.id]) {
 			delete pending[rawPid];
 			continue;
@@ -2727,6 +2728,7 @@ PmCb.startNextCampBuild = function (cand, nowMs, prefixTxt) {
 	PmCb.state.phase = 'BUILD';
 	PmCb.state.activeTargetId = null;
 	PmCb.state.activeBuildTargetId = cand.id;
+	PmCb.state.lastCampBuildPid = cand.id;
 	PmCb.state.buildStartedAt = nowMs;
 	PmCb.state.lastAutoActionAt = nowMs;
 	PmCb.state.currentCameraStop = cand.pos.stopCode;
@@ -3813,6 +3815,9 @@ PmCb.buildDispecerPayload = function () {
 			: ((typeof PmCb.formatCountdown === 'function') ? PmCb.formatCountdown(t.remainingSec) : `${Math.ceil(t.remainingSec)}s`)
 	}));
 
+	const cPid = (st.lastCampBuildPid !== undefined && st.lastCampBuildPid !== null) ? st.lastCampBuildPid : null;
+	const cProv = (cPid !== null && st.provinces) ? st.provinces[cPid] : null;
+
 	return {
 		cmd,
 		armed: Boolean(st.armed),
@@ -3840,6 +3845,9 @@ PmCb.buildDispecerPayload = function () {
 		sessionCampsBuilt: st.sessionCampsBuilt || 0,
 		statusText: st.statusText || '',
 		nextUnlockEpochSec,
+		campPid: cProv ? cPid : -1,
+		campUsed: cProv ? (Number(cProv.usedBuildingSlots) || 0) : 0,
+		campWant: cProv ? Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(cProv.totalBuildingSlots) || 0) : 0,
 		targets: topTargets
 	};
 };

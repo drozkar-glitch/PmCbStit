@@ -255,6 +255,7 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 			delete pending[rawPid];
 			continue;
 		}
+		if (prov._awaitingPostConquestDto && (tNow - queuedAt) < 6000) continue;
 		if (cooldowns[prov.id] && tNow < cooldowns[prov.id]) {
 			delete pending[rawPid];
 			continue;
@@ -550,6 +551,7 @@ PmCb.startNextCampBuild = function (cand, nowMs, prefixTxt) {
 	PmCb.state.phase = 'BUILD';
 	PmCb.state.activeTargetId = null;
 	PmCb.state.activeBuildTargetId = cand.id;
+	PmCb.state.lastCampBuildPid = cand.id;
 	PmCb.state.buildStartedAt = nowMs;
 	PmCb.state.lastAutoActionAt = nowMs;
 	PmCb.state.currentCameraStop = cand.pos.stopCode;
