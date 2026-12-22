@@ -27,6 +27,7 @@ Zdroj pravdy jsou `src/*.js` + `bundle.json`; `pm-cb-stit.js` je spojený výstu
 
 ## Poslední hotové změny
 - 2026-12-22:
+  - **Zachování `_slotsSrc = 'server'`, HTTP signály pro `id = 0` a čistý TOP 6 přehled:** v `handleBuildingServiceEvent` se při inkrementu/dekrementu budovy nepřepisuje již ověřené `_slotsSrc === 'server'` zpět na `'odhad'`; pevné limity `2` v `03a-network-sync.js` sjednoceny na `PmCb.CAMP_MAX_SLOTS || 2`; `handleSignalsHttpEvent` propouští do `ingestSignalUpdate` i HTTP odpovědi s `ignored`/`focused`/`isIgnored`/`isFocused` (pro sektor `id = 0` bez `provinceId`); `getWatchedTargets` vynechává sektory v 10min `skipUntil` (pokud nemají terč a nejsou otevřené ručně).
   - **Přímé čtení značky „neútočit“ (tlapky) na sektoru s `id = 0` (`A1:M` na Sopce, `X1X` na Vodopádu):** FoE serializer vynechává `provinceId: 0` v `GuildBattlegroundProvinceSignal`; opraveno v `applyOneSignalDto` a `collectIdListAsSignal` + doplněny tvary `'ignored'`/`'focused'` a `isIgnored`/`isFocused` + podpora záložního `skipProvinceId` ze Stopky Dispečera.
   - **Přesné čtení `usedBuildingSlots` ze serveru (`_slotsSrc: 'server' | 'odhad'`):** vyčtení `0` obsazených polí při vynechaném `usedBuildingSlots` v plném `GuildBattlegroundProvince` a vynechaném `placedBuildings` v `getBuildings`, okamžitá urgentní synchronizace mostu po `inFlight` a prodloužení `BUILD_WINDOW_MS` na 12,5 s.
 - 2026-12-21: Telemetrie slotů pro Dispečera (`campPid/campUsed/campWant`), čekání na DTO po dobytí před stavbou tábora.

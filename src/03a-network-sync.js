@@ -56,7 +56,7 @@ PmCb.enqueuePostBattleCamp = function (provId) {
 			return;
 		}
 		if (PmCb.state.ownParticipantId !== null && prov.ownerId === PmCb.state.ownParticipantId) {
-			const want = Math.min(2, total);
+			const want = Math.min(PmCb.CAMP_MAX_SLOTS || 2, total);
 			const used = Number(prov.usedBuildingSlots) || 0;
 			if (want <= 0 || used >= want) {
 				PmCb.clearPendingCamp(pid, true);
@@ -408,7 +408,7 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	if (ownerChanged) {
 		if (PmCb.state.ownParticipantId !== null && ownerId === PmCb.state.ownParticipantId) {
 			if (PmCb.wasRecentlyFoughtProvince(pid)) {
-				const wantNew = Math.min(2, Number(totalBuildingSlots) || 0);
+				const wantNew = Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(totalBuildingSlots) || 0);
 				if (!Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot) && wantNew > 0 && usedBuildingSlots < wantNew) {
 					if (!PmCb.state.pendingCampPids) PmCb.state.pendingCampPids = {};
 					if (!PmCb.state.pendingCampPids[pid]) PmCb.state.pendingCampPids[pid] = Date.now();
@@ -418,7 +418,7 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		} else {
 			PmCb.clearPendingCamp(pid, false);
 		}
-	} else if (totalBuildingSlots <= 0 || usedBuildingSlots >= Math.min(2, totalBuildingSlots)) {
+	} else if (totalBuildingSlots <= 0 || usedBuildingSlots >= Math.min(PmCb.CAMP_MAX_SLOTS || 2, totalBuildingSlots)) {
 		PmCb.clearPendingCamp(pid, false);
 	}
 
@@ -585,9 +585,9 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 					syncEvt.delta -= 1;
 					if (syncEvt.delta <= 0) syncEvt.consumed = true;
 				} else if (!hasExplicitSlots) {
-					const maxCap = Math.max(2, Number(prov.totalBuildingSlots) || 2);
+					const maxCap = Math.max(PmCb.CAMP_MAX_SLOTS || 2, Number(prov.totalBuildingSlots) || 2);
 					prov.usedBuildingSlots = Math.min(maxCap, (Number(prov.usedBuildingSlots) || 0) + 1);
-					prov._slotsSrc = 'odhad';
+					if (prov._slotsSrc !== 'server') prov._slotsSrc = 'odhad';
 				}
 				PmCb.state.sessionCampsBuilt = (PmCb.state.sessionCampsBuilt || 0) + 1;
 				PmCb.state._recentBuildRpc[pid] = {
@@ -599,7 +599,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 				};
 			}
 
-			const want = Math.min(2, Number(prov.totalBuildingSlots) || 0);
+			const want = Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(prov.totalBuildingSlots) || 0);
 			if (want > 0 && prov.usedBuildingSlots >= want) {
 				PmCb.markBuildChecked(pid, 300000);
 				if (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid && typeof PmCb.finishActiveBuild === 'function') {
@@ -628,7 +628,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 					if (syncRem.delta >= 0) syncRem.consumed = true;
 				} else if (!hasExplicitSlots) {
 					prov.usedBuildingSlots = Math.max(0, (Number(prov.usedBuildingSlots) || 1) - 1);
-					prov._slotsSrc = 'odhad';
+					if (prov._slotsSrc !== 'server') prov._slotsSrc = 'odhad';
 				}
 				PmCb.state._recentBuildRpc[pid] = {
 					at: nowMs,
@@ -640,7 +640,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 			}
 			if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
 		} else if (hasExplicitSlots) {
-			const want = Math.min(2, Number(prov.totalBuildingSlots) || 0);
+			const want = Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(prov.totalBuildingSlots) || 0);
 			if (want > 0 && prov.usedBuildingSlots >= want) {
 				PmCb.markBuildChecked(pid, 300000);
 				if (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid && typeof PmCb.finishActiveBuild === 'function') {
@@ -1083,10 +1083,16 @@ PmCb.handleSignalsHttpEvent = function (data, postData) {
 			'signal' in data.responseData ||
 			'type' in data.responseData ||
 			'provinceId' in data.responseData ||
+			'ignored' in data.responseData ||
+			'focused' in data.responseData ||
+			'isIgnored' in data.responseData ||
+			'isFocused' in data.responseData ||
 			Array.isArray(data.responseData) ||
 			Array.isArray(data.responseData.signals) ||
 			Array.isArray(data.responseData.ignoredProvinces) ||
-			Array.isArray(data.responseData.focusedProvinces)
+			Array.isArray(data.responseData.focusedProvinces) ||
+			Array.isArray(data.responseData.ignored) ||
+			Array.isArray(data.responseData.focused)
 		) {
 			PmCb.ingestSignalUpdate(data.responseData, mth);
 			return;

@@ -172,6 +172,7 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 
 PmCb.getWatchedTargets = function () {
 	const now = PmCb.nowSecForAutopilot();
+	const nowMs = Date.now();
 	const earlySec = (PmCb.UNLOCK_EARLY_MS || 0) / 1000;
 	const ownId = PmCb.state.ownParticipantId;
 	const items = [];
@@ -181,11 +182,14 @@ PmCb.getWatchedTargets = function () {
 		const sig = PmCb.state.signals[prov.id] || null;
 		if (PmCb.settings.respectIgnore && sig === 'ignore') continue;
 
+		const isManual = PmCb.state.manualProvinceId === prov.id;
+		const skipTs = PmCb.state.skipUntil ? (Number(PmCb.state.skipUntil[prov.id]) || 0) : 0;
+		if (skipTs > nowMs && sig !== 'focus' && !isManual) continue;
+
 		const adj = PmCb.isAdjacentToOwn(prov.id);
 		const remSec = prov.lockedUntil ? Math.max(0, prov.lockedUntil - now) : 0;
 		const unlocked = !prov.lockedUntil || prov.lockedUntil <= (now + earlySec);
 		const penOk = PmCb.settings.ignoreLimits || prov.gainAttritionChance <= PmCb.settings.maxPenalty;
-		const isManual = PmCb.state.manualProvinceId === prov.id;
 
 		if (sig !== 'focus' && !isManual) {
 			if (!PmCb.settings.fightUnmarked || !adj) continue;
