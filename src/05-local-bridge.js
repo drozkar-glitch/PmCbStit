@@ -8,6 +8,7 @@ PmCb.BRIDGE_BASE_URL = `http://127.0.0.1:${PmCb.BRIDGE_PORT}`;
 PmCb.bridgeState = {
 	connected: false,
 	inFlight: false,
+	pendingUrgent: false,
 	failCount: 0,
 	useJsonpFallback: false,
 	lastSentCmd: '',
@@ -85,6 +86,8 @@ PmCb.buildDispecerPayload = function () {
 		isFocus: Boolean(t.isFocus),
 		penalty: t.penalty,
 		unlocked: Boolean(t.unlocked),
+		eligible: Boolean(t.eligibleNow),
+		reason: String(t.reason || ''),
 		label: t.unlocked
 			? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO')
 			: ((typeof PmCb.formatCountdown === 'function') ? PmCb.formatCountdown(t.remainingSec) : `${Math.ceil(t.remainingSec)}s`)
@@ -123,6 +126,8 @@ PmCb.buildDispecerPayload = function () {
 		campPid: cProv ? cPid : -1,
 		campUsed: cProv ? (Number(cProv.usedBuildingSlots) || 0) : 0,
 		campWant: cProv ? Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(cProv.totalBuildingSlots) || 0) : 0,
+		campUsedSrc: cProv ? String(cProv._slotsSrc || 'odhad') : '',
+		campShort: cProv ? String(cProv.short || '') : '',
 		targets: topTargets
 	};
 };
@@ -134,6 +139,20 @@ PmCb.applyDispecerPatch = function (patch) {
 	}
 
 	let dirty = false;
+
+	if (typeof patch.skipProvinceId === 'number' && Number.isFinite(patch.skipProvinceId) && patch.skipProvinceId >= 0) {
+		const spid = patch.skipProvinceId;
+		const skipSec = Math.max(30, Math.min(3600, Number(patch.skipSec) || 600));
+		if (!PmCb.state.skipUntil) PmCb.state.skipUntil = {};
+		PmCb.state.skipUntil[spid] = Date.now() + skipSec * 1000;
+		const sLbl = (PmCb.state.provinces && PmCb.state.provinces[spid] && PmCb.state.provinces[spid].short) || ('ID ' + spid);
+		if (PmCb.state.activeTargetId === spid && PmCb.state.armed && typeof PmCb.triggerCloseAndNext === 'function') {
+			PmCb.triggerCloseAndNext(`STOPKA_${sLbl}`);
+		} else if (typeof PmCb.evaluateAutopilot === 'function') {
+			PmCb.evaluateAutopilot();
+		}
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	}
 
 	if (typeof patch.maxPenalty === 'number' && Number.isFinite(patch.maxPenalty)) {
 		PmCb.settings.maxPenalty = Math.max(0, Math.min(100, Math.round(patch.maxPenalty)));
@@ -223,7 +242,10 @@ PmCb.sendTelemetryViaJsonp = function (payload) {
 
 PmCb.syncLocalDispecer = async function (urgent) {
 	const bs = PmCb.bridgeState;
-	if (bs.inFlight) return;
+	if (bs.inFlight) {
+		if (urgent) bs.pendingUrgent = true;
+		return;
+	}
 	const now = Date.now();
 	if (!urgent && bs.failCount >= 5 && (now - bs.lastSyncAt) < 2200) return;
 
@@ -266,6 +288,10 @@ PmCb.syncLocalDispecer = async function (urgent) {
 		}
 	} finally {
 		bs.inFlight = false;
+		if (bs.pendingUrgent && bs.failCount < 3) {
+			bs.pendingUrgent = false;
+			setTimeout(() => PmCb.syncLocalDispecer(true), 0);
+		}
 	}
 };
 

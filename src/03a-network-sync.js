@@ -92,6 +92,7 @@ PmCb.applyProvinceConqueredDto = function (dto) {
 			if (newOwner !== null && prov.ownerId !== newOwner) {
 				prov.ownerId = newOwner;
 				prov.usedBuildingSlots = 0;
+				prov._slotsSrc = 'odhad';
 				prov._awaitingPostConquestDto = true;
 				if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[cPid];
 				if (PmCb.state._recentProvSlotSync) delete PmCb.state._recentProvSlotSync[cPid];
@@ -313,8 +314,14 @@ PmCb.sumConquestProgress = function (arr) {
 PmCb.normalizeSignalToken = function (rawVal) {
 	if (typeof rawVal !== 'string') return '';
 	const s = rawVal.toLowerCase().trim();
-	if (s === 'focus' || s === 'target' || s === 'attack') return 'focus';
-	if (s === 'ignore' || s === 'stop' || s === 'dont_attack' || s === 'do_not_attack') return 'ignore';
+	if (s === 'focus' || s === 'focused' || s === 'target' || s === 'targeted' || s === 'attack') return 'focus';
+	if (
+		s === 'ignore' || s === 'ignored' || s === 'stop' ||
+		s === 'dont_attack' || s === 'do_not_attack' || s === 'dontattack' ||
+		s === 'avoid' || s === 'block' || s === 'blocked'
+	) {
+		return 'ignore';
+	}
 	return '';
 };
 
@@ -364,15 +371,23 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		: (prev.totalBuildingSlots ?? 0);
 
 	const prevSlots = Number(prev.usedBuildingSlots) || 0;
-	const hasExplicitSlotsInDto = (typeof raw.usedBuildingSlots === 'number') || Array.isArray(raw.placedBuildings);
+	const fullHasSlotStructure = isFullDto && (typeof raw.totalBuildingSlots === 'number' || Boolean(raw.isSpawnSpot));
+	const hasExplicitSlotsInDto = (typeof raw.usedBuildingSlots === 'number') || Array.isArray(raw.placedBuildings) || fullHasSlotStructure;
 	const wasAwaitingPostConquest = Boolean(prev._awaitingPostConquestDto);
 	let usedBuildingSlots;
+	let slotsSrc = prev._slotsSrc || 'odhad';
 	if (typeof raw.usedBuildingSlots === 'number') {
 		usedBuildingSlots = raw.usedBuildingSlots;
+		slotsSrc = 'server';
 	} else if (Array.isArray(raw.placedBuildings)) {
 		usedBuildingSlots = raw.placedBuildings.length;
+		slotsSrc = 'server';
+	} else if (fullHasSlotStructure) {
+		usedBuildingSlots = 0;
+		slotsSrc = 'server';
 	} else if (isInitialLoad || ownerChanged) {
 		usedBuildingSlots = 0;
+		slotsSrc = 'odhad';
 	} else {
 		usedBuildingSlots = prevSlots;
 	}
@@ -420,6 +435,7 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		isSpawnSpot: Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot),
 		totalBuildingSlots,
 		usedBuildingSlots,
+		_slotsSrc: slotsSrc,
 		_awaitingPostConquestDto: keepAwaitingConquestDto
 	};
 };
@@ -515,13 +531,20 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 		const isCatalogArr = Array.isArray(rd) && rd.some((x) => x && typeof x === 'object' && ('costs' in x || 'buildingCosts' in x || 'time' in x));
 		if (Array.isArray(rd) && !isCatalogArr && mth.indexOf('placed') >= 0) {
 			prov.usedBuildingSlots = rd.length;
+			prov._slotsSrc = 'server';
 			hasExplicitSlots = true;
 		} else if (rd && typeof rd === 'object' && !Array.isArray(rd)) {
 			if (typeof rd.usedBuildingSlots === 'number') {
 				prov.usedBuildingSlots = rd.usedBuildingSlots;
+				prov._slotsSrc = 'server';
 				hasExplicitSlots = true;
 			} else if (Array.isArray(rd.placedBuildings)) {
 				prov.usedBuildingSlots = rd.placedBuildings.length;
+				prov._slotsSrc = 'server';
+				hasExplicitSlots = true;
+			} else if (Array.isArray(rd.availableBuildings) || Array.isArray(rd.buildings)) {
+				prov.usedBuildingSlots = 0;
+				prov._slotsSrc = 'server';
 				hasExplicitSlots = true;
 			}
 		}
@@ -564,6 +587,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 				} else if (!hasExplicitSlots) {
 					const maxCap = Math.max(2, Number(prov.totalBuildingSlots) || 2);
 					prov.usedBuildingSlots = Math.min(maxCap, (Number(prov.usedBuildingSlots) || 0) + 1);
+					prov._slotsSrc = 'odhad';
 				}
 				PmCb.state.sessionCampsBuilt = (PmCb.state.sessionCampsBuilt || 0) + 1;
 				PmCb.state._recentBuildRpc[pid] = {
@@ -604,6 +628,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 					if (syncRem.delta >= 0) syncRem.consumed = true;
 				} else if (!hasExplicitSlots) {
 					prov.usedBuildingSlots = Math.max(0, (Number(prov.usedBuildingSlots) || 1) - 1);
+					prov._slotsSrc = 'odhad';
 				}
 				PmCb.state._recentBuildRpc[pid] = {
 					at: nowMs,
@@ -614,7 +639,17 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 				};
 			}
 			if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
+		} else if (hasExplicitSlots) {
+			const want = Math.min(2, Number(prov.totalBuildingSlots) || 0);
+			if (want > 0 && prov.usedBuildingSlots >= want) {
+				PmCb.markBuildChecked(pid, 300000);
+				if (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid && typeof PmCb.finishActiveBuild === 'function') {
+					PmCb.finishActiveBuild('OBLEH_' + prov.short);
+					return;
+				}
+			}
 		}
+		if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 	}
 
 	PmCb.evaluateAutopilot();
@@ -672,7 +707,7 @@ PmCb.isRecentlyClosedPid = function (pid) {
 PmCb.collectIdListAsSignal = function (idArr, sigType, outMap) {
 	if (!Array.isArray(idArr)) return;
 	for (const rawId of idArr) {
-		const spid = Number((rawId && typeof rawId === 'object') ? (rawId.provinceId ?? rawId.id) : rawId);
+		const spid = Number((rawId && typeof rawId === 'object') ? (rawId.provinceId ?? rawId.id ?? 0) : rawId);
 		if (Number.isFinite(spid) && spid >= 0) {
 			outMap[spid] = sigType;
 		}
@@ -685,7 +720,7 @@ PmCb.collectSignalCollection = function (col, outMap) {
 		for (const sig of col) {
 			if (!sig || typeof sig !== 'object') continue;
 			const spid = Number(sig.provinceId ?? sig.province?.id ?? sig.id ?? 0) || 0;
-			const rawVal = sig.signal ?? sig.type ?? (sig.ignored ? 'ignore' : (sig.focused ? 'focus' : ''));
+			const rawVal = sig.signal ?? sig.type ?? ((sig.ignored || sig.isIgnored) ? 'ignore' : ((sig.focused || sig.isFocused) ? 'focus' : ''));
 			const sType = PmCb.normalizeSignalToken(rawVal);
 			if (sType) outMap[spid] = sType;
 		}
@@ -700,7 +735,7 @@ PmCb.collectSignalCollection = function (col, outMap) {
 			if (!Number.isFinite(spid)) continue;
 			const rawVal = (typeof val === 'string')
 				? val
-				: (val?.signal ?? val?.type ?? (val?.ignored ? 'ignore' : (val?.focused ? 'focus' : '')));
+				: (val?.signal ?? val?.type ?? ((val?.ignored || val?.isIgnored) ? 'ignore' : ((val?.focused || val?.isFocused) ? 'focus' : '')));
 			const sType = PmCb.normalizeSignalToken(rawVal);
 			if (sType) outMap[spid] = sType;
 		}
@@ -752,7 +787,7 @@ PmCb.ingestBattleground = function (bg) {
 		const rp = rawProvs[i];
 		if (!rp) continue;
 		const spid = (rp.id !== undefined) ? (Number(rp.id) || 0) : i;
-		const rawVal = rp.signal ?? rp.provinceSignal ?? (rp.ignored ? 'ignore' : (rp.focused ? 'focus' : ''));
+		const rawVal = rp.signal ?? rp.provinceSignal ?? ((rp.ignored || rp.isIgnored) ? 'ignore' : ((rp.focused || rp.isFocused) ? 'focus' : ''));
 		const sType = PmCb.normalizeSignalToken(rawVal);
 		if (sType) nextSignals[spid] = sType;
 	}
@@ -801,8 +836,8 @@ PmCb.ingestProvincesArray = function (arr) {
 		const pid = Number(item.id ?? 0) || 0;
 		const updated = PmCb.normalizeProvince(item, mapId, PmCb.state.provinces[pid]);
 		PmCb.state.provinces[pid] = updated;
-		if ('signal' in item || 'provinceSignal' in item || 'ignored' in item || 'focused' in item) {
-			const rawVal = item.signal ?? item.provinceSignal ?? (item.ignored ? 'ignore' : (item.focused ? 'focus' : ''));
+		if ('signal' in item || 'provinceSignal' in item || 'ignored' in item || 'focused' in item || 'isIgnored' in item || 'isFocused' in item) {
+			const rawVal = item.signal ?? item.provinceSignal ?? ((item.ignored || item.isIgnored) ? 'ignore' : ((item.focused || item.isFocused) ? 'focus' : ''));
 			const sType = PmCb.normalizeSignalToken(rawVal);
 			if (sType) PmCb.state.signals[pid] = sType;
 			else delete PmCb.state.signals[pid];
@@ -833,15 +868,22 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 	if (dto.participantId !== undefined && PmCb.state.ownParticipantId !== null && dto.participantId !== PmCb.state.ownParticipantId) {
 		return;
 	}
-	const isSigObj = (typeof dto.__class__ === 'string' && dto.__class__.indexOf('Signal') >= 0) ||
-		'signal' in dto || 'type' in dto || 'provinceId' in dto || 'ignored' in dto || 'focused' in dto ||
-		mLow.indexOf('signal') >= 0;
+	const clsStr = (typeof dto.__class__ === 'string') ? dto.__class__ : '';
+	const hasSigField = (
+		'signal' in dto || 'type' in dto ||
+		'ignored' in dto || 'focused' in dto ||
+		'isIgnored' in dto || 'isFocused' in dto ||
+		dto.removed === true ||
+		(/Signal$/i.test(clsStr) && !/Signals$/i.test(clsStr))
+	);
+	const isSigObj = hasSigField || clsStr.indexOf('Signal') >= 0 || 'provinceId' in dto || mLow.indexOf('signal') >= 0;
 	if (!isSigObj) return;
 
-	const pid = Number(dto.provinceId ?? dto.province?.id ?? dto.id ?? -1);
+	// FoE serializer vynechava provinceId: 0 (A1:M na Sopce, X1X na Vodopadu).
+	const pid = Number(dto.provinceId ?? dto.province?.id ?? dto.id ?? (hasSigField ? 0 : -1));
 	if (!Number.isFinite(pid) || pid < 0) return;
 
-	const rawVal = dto.signal ?? dto.type ?? (dto.ignored === true ? 'ignore' : (dto.focused === true ? 'focus' : ''));
+	const rawVal = dto.signal ?? dto.type ?? ((dto.ignored === true || dto.isIgnored === true) ? 'ignore' : ((dto.focused === true || dto.isFocused === true) ? 'focus' : ''));
 	const sType = PmCb.normalizeSignalToken(rawVal);
 
 	if (mLow.indexOf('remove') >= 0 || mLow.indexOf('delete') >= 0 || mLow.indexOf('clear') >= 0 || dto.removed === true) {
@@ -889,7 +931,10 @@ PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 			const nextMap = {};
 			PmCb.collectSignalCollection(sigData, nextMap);
 			PmCb.state.signals = nextMap;
-		} else if (!('provinceId' in sigData) && !('id' in sigData) && !('signal' in sigData) && !('action' in sigData) && mLow.indexOf('get') >= 0) {
+		} else if (
+			!('provinceId' in sigData) && !('id' in sigData) && !('signal' in sigData) && !('type' in sigData) && !('action' in sigData) &&
+			(mLow.indexOf('get') >= 0 || (typeof sigData.__class__ === 'string' && /Signals$/i.test(sigData.__class__)))
+		) {
 			const nextMap = {};
 			PmCb.collectSignalCollection(sigData, nextMap);
 			PmCb.state.signals = nextMap;

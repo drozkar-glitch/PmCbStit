@@ -13,7 +13,7 @@ PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
 PmCb.CAMP_MAX_SLOTS = 2;
 PmCb.BUILD_MIN_IDLE_SEC = 18.0;
 PmCb.BUILD_ABORT_SEC = 14.0;
-PmCb.BUILD_WINDOW_MS = 9000;
+PmCb.BUILD_WINDOW_MS = 12500;
 
 PmCb.enqueuePostBattleCamp = function (provId) {
 	if (provId === null || provId === undefined) return;
@@ -134,6 +134,11 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 	const sig = PmCb.state.signals[pid] || null;
 	if (PmCb.settings.respectIgnore && sig === 'ignore') {
 		return { ok: false, code: 'STOP_ZNACKA', unlocked: false };
+	}
+
+	const skipTs = PmCb.state.skipUntil ? Number(PmCb.state.skipUntil[pid]) || 0 : 0;
+	if (skipTs && Date.now() < skipTs) {
+		return { ok: false, code: 'STOPKA_HRA', unlocked: false };
 	}
 
 	const allowUnmarked = Boolean(

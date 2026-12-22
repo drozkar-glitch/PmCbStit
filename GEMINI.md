@@ -21,10 +21,14 @@ Zdroj pravdy jsou `src/*.js` + `bundle.json`; `pm-cb-stit.js` je spojený výstu
 
 ### Stavba Polních táborů
 - Po dobytí sektoru se sektor zařadí do fronty (`pendingCampPids`), cíl je `min(2, totalBuildingSlots)` obsazených polí.
-- Po dobytí se čeká až 6 s na skutečný počet slotů ze serveru (`_awaitingPostConquestDto`).
-- Telemetrie posílá `campPid / campUsed / campWant`, aby Dispečer zastavil stavbu, jakmile jsou 2 pole obsazená.
+- Po dobytí se čeká až 6 s na skutečný počet slotů ze serveru (`_awaitingPostConquestDto`), okno stavby `BUILD_WINDOW_MS` je 12,5 s.
+- Skutečný počet slotů ze serveru (`_slotsSrc = 'server'`) se vyčítá přímo z plného `GuildBattlegroundProvince` DTO (včetně vynechaného `usedBuildingSlots` = `0`) i z odpovědi `GuildBattlegroundBuildingService.getBuildings` (včetně vynechaného `placedBuildings` = `0`).
+- Telemetrie posílá `campPid / campUsed / campWant / campUsedSrc / campShort` (s `pendingUrgent` frontou při `inFlight`), aby Dispečer brzdil jen podle ověřených serverových dat a nezastavil se po 1. táboru kvůli odhadu.
 
 ## Poslední hotové změny
+- 2026-12-22:
+  - **Přímé čtení značky „neútočit“ (tlapky) na sektoru s `id = 0` (`A1:M` na Sopce, `X1X` na Vodopádu):** FoE serializer vynechává `provinceId: 0` v `GuildBattlegroundProvinceSignal`; opraveno v `applyOneSignalDto` a `collectIdListAsSignal` + doplněny tvary `'ignored'`/`'focused'` a `isIgnored`/`isFocused` + podpora záložního `skipProvinceId` ze Stopky Dispečera.
+  - **Přesné čtení `usedBuildingSlots` ze serveru (`_slotsSrc: 'server' | 'odhad'`):** vyčtení `0` obsazených polí při vynechaném `usedBuildingSlots` v plném `GuildBattlegroundProvince` a vynechaném `placedBuildings` v `getBuildings`, okamžitá urgentní synchronizace mostu po `inFlight` a prodloužení `BUILD_WINDOW_MS` na 12,5 s.
 - 2026-12-21: Telemetrie slotů pro Dispečera (`campPid/campUsed/campWant`), čekání na DTO po dobytí před stavbou tábora.
 
 ## Plán / TODO
