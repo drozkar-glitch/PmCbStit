@@ -260,10 +260,11 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 		const totalSlots = Number(prov.totalBuildingSlots) || 0;
 		const wantSlots = Math.min(PmCb.CAMP_MAX_SLOTS, totalSlots);
 		const usedSlots = Number(prov.usedBuildingSlots) || 0;
-		if (wantSlots <= 0 || usedSlots >= wantSlots) {
+		if (wantSlots <= 0 || (usedSlots >= wantSlots && prov._slotsSrc === 'server')) {
 			delete pending[rawPid];
 			continue;
 		}
+		if (usedSlots >= wantSlots) continue;
 		if (prov._awaitingPostConquestDto && (tNow - queuedAt) < 6000) continue;
 		if (cooldowns[prov.id] && tNow < cooldowns[prov.id]) {
 			delete pending[rawPid];
@@ -539,9 +540,10 @@ PmCb.runBuildStepOrFinish = function (nowMs, prefixTxt) {
 	const bProv = (bPid !== null && bPid !== undefined) ? PmCb.state.provinces[bPid] : null;
 	const bWant = Math.min(PmCb.CAMP_MAX_SLOTS, Number(bProv?.totalBuildingSlots) || 0);
 	const bUsed = Number(bProv?.usedBuildingSlots) || 0;
+	const bConfirmedFull = (bUsed >= bWant && bProv?._slotsSrc === 'server');
 	const bPos = bProv ? PmCb.resolveSectorScreenTarget(PmCb.state.mapId, bProv.id) : null;
 
-	if (!bProv || bProv.ownerId !== PmCb.state.ownParticipantId || bWant <= 0 || bUsed >= bWant || !bPos || !bPos.ok) {
+	if (!bProv || bProv.ownerId !== PmCb.state.ownParticipantId || bWant <= 0 || bConfirmedFull || !bPos || !bPos.ok) {
 		PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
 		PmCb.finishActiveBuild('OBLEH_HOTOV');
 		return;

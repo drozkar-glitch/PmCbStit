@@ -372,6 +372,8 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		: (prev.totalBuildingSlots ?? 0);
 
 	const prevSlots = Number(prev.usedBuildingSlots) || 0;
+	const prevPendingGain = Number(prev._pendingBuildGain) || 0;
+	const prevConfirmedSlots = Math.max(0, prevSlots - prevPendingGain);
 	const fullHasSlotStructure = isFullDto && (typeof raw.totalBuildingSlots === 'number' || Boolean(raw.isSpawnSpot));
 	const hasExplicitSlotsInDto = (typeof raw.usedBuildingSlots === 'number') || Array.isArray(raw.placedBuildings) || fullHasSlotStructure;
 	const wasAwaitingPostConquest = Boolean(prev._awaitingPostConquestDto);
@@ -397,14 +399,18 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	const inActiveBuildOnPid = (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid);
 	if (isInitialLoad || ownerChanged || (wasAwaitingPostConquest && !inActiveBuildOnPid)) {
 		delete PmCb.state._recentProvSlotSync[pid];
-	} else if (hasExplicitSlotsInDto && usedBuildingSlots !== prevSlots) {
-		PmCb.state._recentProvSlotSync[pid] = {
-			at: Date.now(),
-			prev: prevSlots,
-			next: usedBuildingSlots,
-			delta: usedBuildingSlots - prevSlots,
-			consumed: false
-		};
+	} else if (hasExplicitSlotsInDto && usedBuildingSlots !== prevConfirmedSlots) {
+		const rawDelta = usedBuildingSlots - prevConfirmedSlots;
+		const netDelta = rawDelta > 0 ? Math.max(0, rawDelta - prevPendingGain) : rawDelta;
+		if (netDelta !== 0) {
+			PmCb.state._recentProvSlotSync[pid] = {
+				at: Date.now(),
+				prev: prevConfirmedSlots,
+				next: usedBuildingSlots,
+				delta: netDelta,
+				consumed: false
+			};
+		}
 	}
 
 	if (ownerChanged) {
@@ -420,7 +426,7 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		} else {
 			PmCb.clearPendingCamp(pid, false);
 		}
-	} else if (totalBuildingSlots <= 0 || usedBuildingSlots >= Math.min(PmCb.CAMP_MAX_SLOTS || 2, totalBuildingSlots)) {
+	} else if (totalBuildingSlots <= 0 || (slotsSrc === 'server' && usedBuildingSlots >= Math.min(PmCb.CAMP_MAX_SLOTS || 2, totalBuildingSlots))) {
 		PmCb.clearPendingCamp(pid, false);
 	}
 
@@ -530,6 +536,10 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 
 	const prov = (pid !== null) ? PmCb.state.provinces[pid] : null;
 	if (prov) {
+		const prevSlotsBefore = Number(prov.usedBuildingSlots) || 0;
+		const prevPendingBefore = Number(prov._pendingBuildGain) || 0;
+		const prevConfirmedBefore = Math.max(0, prevSlotsBefore - prevPendingBefore);
+		const wasAwaitingBefore = Boolean(prov._awaitingPostConquestDto);
 		let hasExplicitSlots = false;
 		const isCatalogArr = Array.isArray(rd) && rd.some((x) => x && typeof x === 'object' && ('costs' in x || 'buildingCosts' in x || 'time' in x));
 		if (Array.isArray(rd) && !isCatalogArr && mth.indexOf('placed') >= 0) {
@@ -551,7 +561,24 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 				hasExplicitSlots = true;
 			}
 		}
+		if (!PmCb.state._recentBuildRpc) PmCb.state._recentBuildRpc = {};
+		if (!PmCb.state._recentProvSlotSync) PmCb.state._recentProvSlotSync = {};
+		const nowMs = Date.now();
 		if (hasExplicitSlots) {
+			const inActiveBuildHere = (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid);
+			if (!wasAwaitingBefore || inActiveBuildHere) {
+				const rawDelta = prov.usedBuildingSlots - prevConfirmedBefore;
+				const netDelta = rawDelta > 0 ? Math.max(0, rawDelta - prevPendingBefore) : rawDelta;
+				if (netDelta !== 0) {
+					PmCb.state._recentProvSlotSync[pid] = {
+						at: nowMs,
+						prev: prevConfirmedBefore,
+						next: prov.usedBuildingSlots,
+						delta: netDelta,
+						consumed: false
+					};
+				}
+			}
 			prov._awaitingPostConquestDto = false;
 			prov._pendingBuildGain = 0;
 		}
@@ -560,17 +587,14 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 			mth.indexOf('get') < 0 && mth.indexOf('cancel') < 0 && mth.indexOf('remove') < 0;
 		const isRemoveAction = mth.indexOf('remove') >= 0 || mth.indexOf('delete') >= 0 || mth.indexOf('cancel') >= 0 || mth.indexOf('sell') >= 0;
 
-		const nowMs = Date.now();
 		const chan = isWs ? 'ws' : 'http';
-		if (!PmCb.state._recentBuildRpc) PmCb.state._recentBuildRpc = {};
-		if (!PmCb.state._recentProvSlotSync) PmCb.state._recentProvSlotSync = {};
 
 		if (isPlaceAction && (!isWs || hasExplicitSlots)) {
 			const bKey = (rd && typeof rd === 'object' && !Array.isArray(rd) && (rd.slotId !== undefined || rd.id !== undefined))
 				? String(rd.slotId ?? rd.id)
 				: '';
 			const syncEvt = PmCb.state._recentProvSlotSync[pid];
-			const hasUnconsumedProvGain = Boolean(
+			const hasUnconsumedProvGain = !hasExplicitSlots && Boolean(
 				syncEvt &&
 				!syncEvt.consumed &&
 				syncEvt.delta > 0 &&
