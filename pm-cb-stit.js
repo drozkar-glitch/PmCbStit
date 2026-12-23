@@ -990,6 +990,7 @@ PmCb.applyProvinceConqueredDto = function (dto) {
 				prov.ownerId = newOwner;
 				prov.usedBuildingSlots = 0;
 				prov._slotsSrc = 'odhad';
+				prov._pendingBuildGain = 0;
 				prov._awaitingPostConquestDto = true;
 				if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[cPid];
 				if (PmCb.state._recentProvSlotSync) delete PmCb.state._recentProvSlotSync[cPid];
@@ -1290,7 +1291,8 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	}
 
 	if (!PmCb.state._recentProvSlotSync) PmCb.state._recentProvSlotSync = {};
-	if (isInitialLoad || ownerChanged || wasAwaitingPostConquest) {
+	const inActiveBuildOnPid = (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid);
+	if (isInitialLoad || ownerChanged || (wasAwaitingPostConquest && !inActiveBuildOnPid)) {
 		delete PmCb.state._recentProvSlotSync[pid];
 	} else if (hasExplicitSlotsInDto && usedBuildingSlots !== prevSlots) {
 		PmCb.state._recentProvSlotSync[pid] = {
@@ -1333,6 +1335,7 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		totalBuildingSlots,
 		usedBuildingSlots,
 		_slotsSrc: slotsSrc,
+		_pendingBuildGain: hasExplicitSlotsInDto ? 0 : (Number(prev._pendingBuildGain) || 0),
 		_awaitingPostConquestDto: keepAwaitingConquestDto
 	};
 };
@@ -1384,7 +1387,7 @@ PmCb.extractBattlegroundProvinceId = function (data, postData) {
 	return null;
 };
 
-PmCb.extractBuildingRpcProvinceId = function (data, postData) {
+PmCb.extractBuildingRpcProvinceId = function (data, postData, isWs) {
 	const rd = data && data.responseData;
 	if (rd && typeof rd === 'object' && typeof rd.provinceId === 'number') {
 		return rd.provinceId;
@@ -1402,7 +1405,7 @@ PmCb.extractBuildingRpcProvinceId = function (data, postData) {
 			return req.requestData[0];
 		}
 	}
-	if (PmCb.state.activeBuildTargetId !== null && PmCb.state.activeBuildTargetId !== undefined) {
+	if (!isWs && PmCb.state.activeBuildTargetId !== null && PmCb.state.activeBuildTargetId !== undefined) {
 		return Number(PmCb.state.activeBuildTargetId);
 	}
 	return null;
@@ -1412,7 +1415,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 	if (!data) return;
 	const mth = String(data.requestMethod || '').toLowerCase();
 	const rd = (data.responseData !== undefined) ? data.responseData : (isWs ? data : undefined);
-	const pid = PmCb.extractBuildingRpcProvinceId(data, postData);
+	const pid = PmCb.extractBuildingRpcProvinceId(data, postData, isWs);
 
 	if (PmCb.isRpcErrorPayload(rd)) {
 		if (pid !== null) PmCb.markBuildChecked(pid, 240000);
@@ -1445,6 +1448,10 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 				hasExplicitSlots = true;
 			}
 		}
+		if (hasExplicitSlots) {
+			prov._awaitingPostConquestDto = false;
+			prov._pendingBuildGain = 0;
+		}
 
 		const isPlaceAction = (mth.indexOf('place') >= 0 || mth.indexOf('build') >= 0 || mth.indexOf('construct') >= 0) &&
 			mth.indexOf('get') < 0 && mth.indexOf('cancel') < 0 && mth.indexOf('remove') < 0;
@@ -1455,7 +1462,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 		if (!PmCb.state._recentBuildRpc) PmCb.state._recentBuildRpc = {};
 		if (!PmCb.state._recentProvSlotSync) PmCb.state._recentProvSlotSync = {};
 
-		if (isPlaceAction) {
+		if (isPlaceAction && (!isWs || hasExplicitSlots)) {
 			const bKey = (rd && typeof rd === 'object' && !Array.isArray(rd) && (rd.slotId !== undefined || rd.id !== undefined))
 				? String(rd.slotId ?? rd.id)
 				: '';
@@ -1464,16 +1471,15 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 				syncEvt &&
 				!syncEvt.consumed &&
 				syncEvt.delta > 0 &&
-				(nowMs - syncEvt.at) < 1800
+				(nowMs - syncEvt.at) < 2500
 			);
 			const prevEvt = PmCb.state._recentBuildRpc[pid];
 			const dt = prevEvt ? (nowMs - prevEvt.at) : 999999;
-			const isEchoDup = !hasUnconsumedProvGain && Boolean(
+			const isEchoDup = !hasUnconsumedProvGain && !hasExplicitSlots && Boolean(
 				prevEvt &&
 				prevEvt.kind === 'place' && (
 					(bKey && prevEvt.bKey && bKey === prevEvt.bKey && dt < 2500) ||
-					(prevEvt.chan !== chan && dt < 320 && prov.usedBuildingSlots === prevEvt.slots) ||
-					(prevEvt.chan === chan && dt < 160)
+					dt < 420
 				)
 			);
 
@@ -1484,7 +1490,8 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 				} else if (!hasExplicitSlots) {
 					const maxCap = Math.max(PmCb.CAMP_MAX_SLOTS || 2, Number(prov.totalBuildingSlots) || 2);
 					prov.usedBuildingSlots = Math.min(maxCap, (Number(prov.usedBuildingSlots) || 0) + 1);
-					if (prov._slotsSrc !== 'server') prov._slotsSrc = 'odhad';
+					prov._pendingBuildGain = (Number(prov._pendingBuildGain) || 0) + 1;
+					prov._slotsSrc = 'odhad';
 				}
 				PmCb.state.sessionCampsBuilt = (PmCb.state.sessionCampsBuilt || 0) + 1;
 				PmCb.state._recentBuildRpc[pid] = {
@@ -1497,27 +1504,27 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 			}
 
 			const want = Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(prov.totalBuildingSlots) || 0);
-			if (want > 0 && prov.usedBuildingSlots >= want) {
+			if (want > 0 && prov.usedBuildingSlots >= want && prov._slotsSrc === 'server') {
 				PmCb.markBuildChecked(pid, 300000);
 				if (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid && typeof PmCb.finishActiveBuild === 'function') {
 					PmCb.finishActiveBuild('OBLEH_' + prov.short);
 					return;
 				}
 			}
-		} else if (isRemoveAction) {
+		} else if (isRemoveAction && (!isWs || hasExplicitSlots)) {
 			const syncRem = PmCb.state._recentProvSlotSync[pid];
 			const hasUnconsumedProvLoss = Boolean(
 				syncRem &&
 				!syncRem.consumed &&
 				syncRem.delta < 0 &&
-				(nowMs - syncRem.at) < 1800
+				(nowMs - syncRem.at) < 2500
 			);
 			const prevRem = PmCb.state._recentBuildRpc[pid];
 			const dtRem = prevRem ? (nowMs - prevRem.at) : 999999;
-			const isRemDup = !hasUnconsumedProvLoss && Boolean(
+			const isRemDup = !hasUnconsumedProvLoss && !hasExplicitSlots && Boolean(
 				prevRem &&
 				prevRem.kind === 'remove' &&
-				((prevRem.chan !== chan && dtRem < 320 && prov.usedBuildingSlots === prevRem.slots) || (prevRem.chan === chan && dtRem < 160))
+				dtRem < 420
 			);
 			if (!isRemDup) {
 				if (hasUnconsumedProvLoss) {
@@ -1525,7 +1532,8 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 					if (syncRem.delta >= 0) syncRem.consumed = true;
 				} else if (!hasExplicitSlots) {
 					prov.usedBuildingSlots = Math.max(0, (Number(prov.usedBuildingSlots) || 1) - 1);
-					if (prov._slotsSrc !== 'server') prov._slotsSrc = 'odhad';
+					prov._pendingBuildGain = 0;
+					prov._slotsSrc = 'odhad';
 				}
 				PmCb.state._recentBuildRpc[pid] = {
 					at: nowMs,
