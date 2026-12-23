@@ -109,6 +109,14 @@ PmCb.buildDispecerPayload = function () {
 		worldUrl: `${location.origin}${location.pathname}`,
 		attrition: st.attrition,
 		activeTrial: st.activeTrial,
+		selectedTrial: st.selectedTrial,
+		nextDayTrial: (
+			typeof st.activeTrial === 'number' &&
+			typeof st.selectedTrial === 'number' &&
+			st.selectedTrial >= 1 &&
+			st.selectedTrial !== st.activeTrial
+		) ? st.selectedTrial : null,
+		nextDayTrialKnown: (typeof st.activeTrial === 'number' && typeof st.selectedTrial === 'number'),
 		maxAttrition: cfg.maxAttrition,
 		maxPenalty: cfg.maxPenalty,
 		stopMargin: cfg.stopMargin,
@@ -119,6 +127,8 @@ PmCb.buildDispecerPayload = function () {
 		campCutoffActive: Boolean(st.campCutoffActive),
 		seasonRemainingTxt,
 		sessionFights: st.sessionFights || 0,
+		seasonFights: (typeof st.seasonFights === 'number' && Number.isFinite(st.seasonFights)) ? st.seasonFights : null,
+		playerRank: (typeof st.playerRank === 'number' && Number.isFinite(st.playerRank)) ? st.playerRank : null,
 		sessionLosses: st.sessionLosses || 0,
 		sessionCampsBuilt: st.sessionCampsBuilt || 0,
 		statusText: st.statusText || '',

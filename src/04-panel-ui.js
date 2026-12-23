@@ -469,7 +469,14 @@ PmCb.renderPanel = function (forceRebuild) {
 
 	const headTitle = document.getElementById('pmcb-head-title');
 	const attTxt = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
-	const trialTxt = PmCb.state.activeTrial !== null ? ` • Zk. ${PmCb.state.activeTrial}` : '';
+	const hasNextTrial = (
+		PmCb.state.activeTrial !== null &&
+		PmCb.state.selectedTrial !== null &&
+		PmCb.state.selectedTrial !== PmCb.state.activeTrial
+	);
+	const trialTxt = PmCb.state.activeTrial !== null
+		? (hasNextTrial ? ` • Zk. ${PmCb.state.activeTrial}→${PmCb.state.selectedTrial}` : ` • Zk. ${PmCb.state.activeTrial}`)
+		: '';
 	const limShort = PmCb.settings.ignoreLimits ? '∞' : PmCb.settings.maxAttrition;
 	const campMini = PmCb.settings.autoBuildCamps ? ' 🏰' : '';
 	if (headTitle) {
@@ -497,14 +504,18 @@ PmCb.renderPanel = function (forceRebuild) {
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, ac: autoCamps, l12: inLast12h, hasSb: Boolean(sb.text), tr: PmCb.state.activeTrial,
+		unl: unl, ao: allOpen, ac: autoCamps, l12: inLast12h, hasSb: Boolean(sb.text),
+		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
 		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
 	const campsTxt = (PmCb.state.sessionCampsBuilt || 0) > 0 ? ` • 🏰 ${PmCb.state.sessionCampsBuilt}` : '';
+	const seasonCntTxt = (typeof PmCb.state.seasonFights === 'number' && PmCb.state.seasonFights >= 0)
+		? ` • Kolo: ${PmCb.state.seasonFights}`
+		: '';
 	const fightsLabel = (PmCb.state.sessionLosses > 0
-		? `Bojů: ${PmCb.state.sessionFights} (prohry ${PmCb.state.consecutiveLosses}/${PmCb.settings.maxConsecutiveLosses})`
-		: `Bojů: ${PmCb.state.sessionFights}`) + campsTxt;
+		? `Dnes: ${PmCb.state.sessionFights}${seasonCntTxt} (prohry ${PmCb.state.consecutiveLosses}/${PmCb.settings.maxConsecutiveLosses})`
+		: `Dnes: ${PmCb.state.sessionFights}${seasonCntTxt}`) + campsTxt;
 
 	if (!forceRebuild && structSig === PmCb.lastStructSig) {
 		const stEl = document.getElementById('pmcb-live-status');

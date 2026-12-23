@@ -7,6 +7,7 @@ PmCb.VERSION = '1.3.0';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
+PmCb.FIGHT_STATS_KEY = 'PmCbStit.FightStats.v1';
 
 PmCb.WORLD_LETTERS = {
 	1: 'A', 2: 'B', 3: 'C', 4: 'D', 5: 'E', 6: 'F', 7: 'G', 8: 'H',
@@ -154,6 +155,7 @@ PmCb.state = {
 	signals: {},
 	attrition: null,
 	activeTrial: null,
+	selectedTrial: null,
 	activeTargetId: null,
 	engagedProvinceId: null,
 	manualProvinceId: null,
@@ -172,6 +174,12 @@ PmCb.state = {
 	lastBattleAt: 0,
 	sessionFights: 0,
 	sessionLosses: 0,
+	sessionCampsBuilt: 0,
+	seasonFights: null,
+	playerRank: null,
+	ownPlayerId: null,
+	statsDayKey: '',
+	statsSeasonEndSec: 0,
 	consecutiveLosses: 0,
 	currentCameraStop: null,
 	lastMouseScreen: { x: 960, y: 540 },
@@ -188,6 +196,108 @@ PmCb.state = {
 		pt3: null
 	}
 };
+
+PmCb.getTodayDayKey = function () {
+	try {
+		const nowSec = (typeof PmCb.getAccurateNowSec === 'function')
+			? PmCb.getAccurateNowSec()
+			: ((typeof PmCb.getGameNowSec === 'function') ? PmCb.getGameNowSec() : (Date.now() / 1000));
+		if (typeof PmCb.getPragueTimeParts === 'function') {
+			const p = PmCb.getPragueTimeParts(nowSec);
+			return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+		}
+		if (!PmCb._dayKeyFmt) {
+			PmCb._dayKeyFmt = new Intl.DateTimeFormat('en-CA', {
+				timeZone: 'Europe/Prague',
+				year: 'numeric',
+				month: '2-digit',
+				day: '2-digit'
+			});
+		}
+		const s = PmCb._dayKeyFmt.format(new Date(nowSec * 1000));
+		if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+	} catch (_) {}
+	const d = new Date();
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+PmCb.saveFightStats = function () {
+	try {
+		const st = PmCb.state;
+		const dayKey = st.statsDayKey || PmCb.getTodayDayKey();
+		st.statsDayKey = dayKey;
+		localStorage.setItem(PmCb.FIGHT_STATS_KEY, JSON.stringify({
+			dayKey,
+			todayFights: Number(st.sessionFights) || 0,
+			todayLosses: Number(st.sessionLosses) || 0,
+			todayCamps: Number(st.sessionCampsBuilt) || 0,
+			seasonFights: (typeof st.seasonFights === 'number' && Number.isFinite(st.seasonFights)) ? st.seasonFights : null,
+			seasonEndSec: Number(st.statsSeasonEndSec || st.serverSeasonEndSec || 0) || 0,
+			playerRank: (typeof st.playerRank === 'number' && Number.isFinite(st.playerRank)) ? st.playerRank : null,
+			ownPlayerId: (typeof st.ownPlayerId === 'number' && st.ownPlayerId > 0) ? st.ownPlayerId : null
+		}));
+	} catch (_) {}
+};
+
+PmCb.loadFightStats = function () {
+	const today = PmCb.getTodayDayKey();
+	PmCb.state.statsDayKey = today;
+	try {
+		const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
+		if (!raw) return;
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== 'object') return;
+		if (parsed.dayKey === today) {
+			PmCb.state.sessionFights = Math.max(0, Number(parsed.todayFights) || 0);
+			PmCb.state.sessionLosses = Math.max(0, Number(parsed.todayLosses) || 0);
+			PmCb.state.sessionCampsBuilt = Math.max(0, Number(parsed.todayCamps) || 0);
+		}
+		if (typeof parsed.seasonFights === 'number' && Number.isFinite(parsed.seasonFights) && parsed.seasonFights >= 0) {
+			const nowSec = Date.now() / 1000;
+			const endSec = Number(parsed.seasonEndSec) || 0;
+			if (!endSec || endSec > (nowSec - 3600)) {
+				PmCb.state.seasonFights = parsed.seasonFights;
+				PmCb.state.statsSeasonEndSec = endSec;
+				if (typeof parsed.playerRank === 'number' && parsed.playerRank > 0) {
+					PmCb.state.playerRank = parsed.playerRank;
+				}
+			}
+		}
+		if (typeof parsed.ownPlayerId === 'number' && parsed.ownPlayerId > 0) {
+			PmCb.state.ownPlayerId = parsed.ownPlayerId;
+		}
+	} catch (_) {}
+};
+
+PmCb.rolloverDayIfNeeded = function () {
+	const today = PmCb.getTodayDayKey();
+	if (PmCb.state.statsDayKey && PmCb.state.statsDayKey !== today) {
+		PmCb.state.statsDayKey = today;
+		PmCb.state.sessionFights = 0;
+		PmCb.state.sessionLosses = 0;
+		PmCb.state.sessionCampsBuilt = 0;
+		PmCb.saveFightStats();
+		return true;
+	}
+	if (!PmCb.state.statsDayKey) PmCb.state.statsDayKey = today;
+	return false;
+};
+
+PmCb.syncSeasonStatsBoundary = function (endSec) {
+	const cleanEnd = Number(endSec) || 0;
+	if (cleanEnd <= 0) return;
+	const prevEnd = Number(PmCb.state.statsSeasonEndSec) || 0;
+	if (prevEnd > 0 && Math.abs(prevEnd - cleanEnd) > 7200) {
+		PmCb.state.seasonFights = null;
+		PmCb.state.playerRank = null;
+	}
+	if (PmCb.state.statsSeasonEndSec !== cleanEnd) {
+		PmCb.state.statsSeasonEndSec = cleanEnd;
+		PmCb.saveFightStats();
+	}
+};
+
+PmCb.loadFightStats();
 
 PmCb.withWorldTitleTag = function (rawBase) {
 	const stripped = String(rawBase || 'Forge of Empires')

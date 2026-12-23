@@ -621,6 +621,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 					prov._slotsSrc = 'odhad';
 				}
 				PmCb.state.sessionCampsBuilt = (PmCb.state.sessionCampsBuilt || 0) + 1;
+				if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
 				PmCb.state._recentBuildRpc[pid] = {
 					at: nowMs,
 					chan,
@@ -825,21 +826,47 @@ PmCb.ingestBattleground = function (bg) {
 	}
 	PmCb.state.signals = nextSignals;
 
+	if (typeof bg.endsAt === 'number' && bg.endsAt > 0 && typeof PmCb.syncSeasonStatsBoundary === 'function') {
+		PmCb.syncSeasonStatsBoundary(bg.endsAt);
+	} else if (PmCb.state.serverSeasonEndSec && typeof PmCb.syncSeasonStatsBoundary === 'function') {
+		PmCb.syncSeasonStatsBoundary(PmCb.state.serverSeasonEndSec);
+	}
+
+	if (typeof bg.activeTrial === 'number' && bg.activeTrial >= 1) {
+		PmCb.state.activeTrial = bg.activeTrial;
+	}
+	if (typeof bg.selectedTrial === 'number' && bg.selectedTrial >= 1) {
+		PmCb.state.selectedTrial = bg.selectedTrial;
+	}
+
 	if (bg.playerParticipant) PmCb.ingestPlayerParticipant(bg.playerParticipant);
 	else if (bg.currentPlayerParticipant) PmCb.ingestPlayerParticipant(bg.currentPlayerParticipant);
+	if (PmCb.state.selectedTrial === null && PmCb.state.activeTrial !== null) {
+		PmCb.state.selectedTrial = PmCb.state.activeTrial;
+	}
 
 	if (PmCb.state.phase !== 'STOPPED' && !PmCb.state.userPaused) PmCb.state.armed = true;
 	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+	if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 };
 
 PmCb.ingestPlayerParticipant = function (pp) {
 	if (!pp || typeof pp !== 'object') return;
+	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
 	let changed = false;
 	if (typeof pp.activeTrial === 'number' && pp.activeTrial !== PmCb.state.activeTrial) {
+		const prevActive = PmCb.state.activeTrial;
 		PmCb.state.activeTrial = pp.activeTrial;
+		if (PmCb.state.selectedTrial === null || PmCb.state.selectedTrial === prevActive) {
+			PmCb.state.selectedTrial = pp.activeTrial;
+		}
+		changed = true;
+	}
+	if (typeof pp.selectedTrial === 'number' && pp.selectedTrial >= 1 && pp.selectedTrial !== PmCb.state.selectedTrial) {
+		PmCb.state.selectedTrial = pp.selectedTrial;
 		changed = true;
 	}
 	const isFullDto = pp.__class__ === 'GuildBattlegroundPlayerParticipant';
@@ -857,7 +884,143 @@ PmCb.ingestPlayerParticipant = function (pp) {
 	if (changed) {
 		PmCb.evaluateAutopilot();
 		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
+		if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 	}
+};
+
+PmCb.captureSelectTrialRequestBody = function (rawBody) {
+	try {
+		let txt = '';
+		if (typeof rawBody === 'string') {
+			if (rawBody.indexOf('selectTrial') < 0) return;
+			txt = rawBody;
+		} else if (rawBody && (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody))) {
+			const byteLen = rawBody.byteLength || 0;
+			if (byteLen <= 0 || byteLen > 32768) return;
+			txt = new TextDecoder().decode(rawBody);
+			if (txt.indexOf('selectTrial') < 0) return;
+		} else {
+			return;
+		}
+		const arr = JSON.parse(txt);
+		const list = Array.isArray(arr) ? arr : [arr];
+		for (const req of list) {
+			if (req && req.requestMethod === 'selectTrial') {
+				PmCb._lastSelectTrialReq = {
+					at: Date.now(),
+					args: Array.isArray(req.requestData) ? req.requestData : []
+				};
+			}
+		}
+	} catch (_) {}
+};
+
+PmCb.installSelectTrialBodySniffer = function () {
+	if (PmCb._selectTrialBodySnifferInstalled) return;
+	PmCb._selectTrialBodySnifferInstalled = true;
+	try {
+		if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+			const origSend = XMLHttpRequest.prototype.send;
+			XMLHttpRequest.prototype.send = function (body) {
+				if (body) PmCb.captureSelectTrialRequestBody(body);
+				return origSend.apply(this, arguments);
+			};
+		}
+		if (typeof window.fetch === 'function') {
+			const origFetch = window.fetch;
+			window.fetch = function (url, opts) {
+				if (opts && opts.body) PmCb.captureSelectTrialRequestBody(opts.body);
+				return origFetch.apply(this, arguments);
+			};
+		}
+	} catch (_) {}
+};
+
+PmCb.handleSelectTrialEvent = function (data, postData) {
+	if (!data) return;
+	const rd = data.responseData;
+	if (PmCb.isRpcErrorPayload(rd)) return;
+
+	if (rd && typeof rd === 'object') {
+		if (typeof rd.activeTrial === 'number' && rd.activeTrial >= 1) {
+			PmCb.state.activeTrial = rd.activeTrial;
+		}
+		if (typeof rd.selectedTrial === 'number' && rd.selectedTrial >= 1) {
+			PmCb.state.selectedTrial = rd.selectedTrial;
+			if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+			if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+			return;
+		}
+	}
+
+	let reqArgs = (data && Array.isArray(data.requestData)) ? data.requestData : null;
+	if (!reqArgs && postData) {
+		const reqList = Array.isArray(postData) ? postData : [postData];
+		const match = reqList.find((r) => r && r.requestMethod === 'selectTrial');
+		if (match && Array.isArray(match.requestData)) reqArgs = match.requestData;
+	}
+	if (!reqArgs && PmCb._lastSelectTrialReq && (Date.now() - PmCb._lastSelectTrialReq.at) < 5000) {
+		reqArgs = PmCb._lastSelectTrialReq.args;
+	}
+
+	if (Array.isArray(reqArgs)) {
+		const first = reqArgs[0];
+		const rawVal = (first && typeof first === 'object')
+			? (first.trial ?? first.selectedTrial ?? first.trialId ?? first.level ?? first.id)
+			: first;
+		const num = Number(rawVal);
+		if (rawVal !== null && rawVal !== undefined && rawVal !== '' && rawVal !== false && Number.isFinite(num) && num >= 1 && num <= 50) {
+			PmCb.state.selectedTrial = Math.round(num);
+		} else {
+			PmCb.state.selectedTrial = PmCb.state.activeTrial;
+		}
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+		if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	}
+};
+
+PmCb.ingestPlayerLeaderboard = function (arr) {
+	if (!Array.isArray(arr) || arr.length === 0) return;
+	const fh = (typeof FH !== 'undefined') ? FH : window.FH;
+	const knownId = Number(
+		PmCb.state.ownPlayerId ||
+		fh?.Player?.ID ||
+		fh?.Player?.id ||
+		fh?.MainParser?.Player?.ID ||
+		window.CurrentPlayerID ||
+		0
+	) || 0;
+	const knownName = String(fh?.Player?.Name || fh?.Player?.name || '').trim();
+
+	let ownEntry = null;
+	if (knownId > 0) {
+		ownEntry = arr.find((e) => e && Number(e.player?.player_id) === knownId) || null;
+	}
+	if (!ownEntry && knownName) {
+		ownEntry = arr.find((e) => e && String(e.player?.name || '').trim() === knownName) || null;
+	}
+	if (!ownEntry && typeof PmCb.state.attrition === 'number' && PmCb.state.attrition > 0) {
+		const byAtt = arr.filter((e) => e && typeof e.attrition === 'number' && e.attrition === PmCb.state.attrition);
+		if (byAtt.length === 1) {
+			ownEntry = byAtt[0];
+		}
+	}
+	if (!ownEntry) return;
+
+	const pid = Number(ownEntry.player?.player_id) || 0;
+	if (pid > 0) PmCb.state.ownPlayerId = pid;
+	if (typeof ownEntry.battlesWon === 'number' && Number.isFinite(ownEntry.battlesWon) && ownEntry.battlesWon >= 0) {
+		PmCb.state.seasonFights = ownEntry.battlesWon;
+	}
+	if (typeof ownEntry.rank === 'number' && Number.isFinite(ownEntry.rank) && ownEntry.rank > 0) {
+		PmCb.state.playerRank = ownEntry.rank;
+	}
+	if (typeof ownEntry.attrition === 'number' && Number.isFinite(ownEntry.attrition) && ownEntry.attrition >= 0) {
+		PmCb.state.attrition = ownEntry.attrition;
+	}
+	if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 };
 
 PmCb.ingestProvincesArray = function (arr) {
@@ -1186,12 +1349,21 @@ PmCb.attachProxyHooks = function () {
 	fh.proxy.addHandler('GuildBattlegroundStateService', 'all', onStatePacket);
 	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundStateService', onStatePacket);
 
-	fh.proxy.addHandler('GuildBattlegroundService', 'all', (data) => {
+	PmCb.installSelectTrialBodySniffer();
+
+	fh.proxy.addHandler('GuildBattlegroundService', 'all', (data, postData) => {
 		if (!data) return;
 		const mth = data.requestMethod;
 		const rd = data.responseData;
-		if (rd && typeof rd === 'object' && !Array.isArray(rd)) PmCb.ingestSeasonEndFromDto(rd);
+		if (rd && typeof rd === 'object' && !Array.isArray(rd)) {
+			PmCb.ingestSeasonEndFromDto(rd);
+			if (PmCb.state.serverSeasonEndSec && typeof PmCb.syncSeasonStatsBoundary === 'function') {
+				PmCb.syncSeasonStatsBoundary(PmCb.state.serverSeasonEndSec);
+			}
+		}
 		if (mth === 'getBattleground') PmCb.ingestBattleground(rd);
+		else if (mth === 'selectTrial') PmCb.handleSelectTrialEvent(data, postData);
+		else if (mth === 'getPlayerLeaderboard') PmCb.ingestPlayerLeaderboard(rd);
 		else if (mth === 'getPlayerParticipant') PmCb.ingestPlayerParticipant(rd);
 		else if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
 			PmCb.ingestProvincesArray(rd);
@@ -1279,7 +1451,7 @@ PmCb.attachProxyHooks = function () {
 				return;
 			}
 			if (rd.battleType?.type === 'battleground' || foughtPid !== null || PmCb.state.activeMap === 'gg') {
-				PmCb.state.sessionFights += 1;
+				if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
 				PmCb.state.lastBattleAt = Date.now();
 				const trackPid = (foughtPid !== null) ? foughtPid : (PmCb.state.activeTargetId ?? PmCb.state.engagedProvinceId ?? PmCb.state.manualProvinceId);
 				if (trackPid !== null && trackPid !== undefined) PmCb.noteFoughtProvince(trackPid);
@@ -1287,6 +1459,7 @@ PmCb.attachProxyHooks = function () {
 
 				if (rd.isAutoBattle === false || rd.state?.winnerBit === 2) {
 					PmCb.state.sessionLosses += 1;
+					if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
 					PmCb.state.consecutiveLosses += 1;
 					const maxLoss = Math.max(1, Number(PmCb.settings.maxConsecutiveLosses) || 3);
 					if (PmCb.state.armed) {
@@ -1299,6 +1472,11 @@ PmCb.attachProxyHooks = function () {
 					return;
 				}
 
+				PmCb.state.sessionFights += 1;
+				if (typeof PmCb.state.seasonFights === 'number' && Number.isFinite(PmCb.state.seasonFights)) {
+					PmCb.state.seasonFights += 1;
+				}
+				if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
 				PmCb.state.consecutiveLosses = 0;
 
 				if (typeof PmCb.enforceSeasonEndCampCutoff === 'function') {
