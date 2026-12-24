@@ -1009,8 +1009,12 @@ PmCb.ingestPlayerLeaderboard = function (arr) {
 
 	const pid = Number(ownEntry.player?.player_id) || 0;
 	if (pid > 0) PmCb.state.ownPlayerId = pid;
+	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
 	if (typeof ownEntry.battlesWon === 'number' && Number.isFinite(ownEntry.battlesWon) && ownEntry.battlesWon >= 0) {
 		PmCb.state.seasonFights = ownEntry.battlesWon;
+		if (typeof PmCb.reconcileTodayFromSeasonFights === 'function') {
+			PmCb.reconcileTodayFromSeasonFights();
+		}
 	}
 	if (typeof ownEntry.rank === 'number' && Number.isFinite(ownEntry.rank) && ownEntry.rank > 0) {
 		PmCb.state.playerRank = ownEntry.rank;

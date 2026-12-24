@@ -133,6 +133,8 @@ PmCb.buildDispecerPayload = function () {
 		seasonRemainingTxt,
 		sessionFights: st.sessionFights || 0,
 		seasonFights: (typeof st.seasonFights === 'number' && Number.isFinite(st.seasonFights)) ? st.seasonFights : null,
+		dayStartSeasonFights: (typeof st.dayStartSeasonFights === 'number' && Number.isFinite(st.dayStartSeasonFights)) ? st.dayStartSeasonFights : null,
+		manualFightsStamp: Number(st.manualFightsStamp) || 0,
 		playerRank: (typeof st.playerRank === 'number' && Number.isFinite(st.playerRank)) ? st.playerRank : null,
 		sessionLosses: st.sessionLosses || 0,
 		sessionCampsBuilt: st.sessionCampsBuilt || 0,
@@ -151,6 +153,32 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (!patch || typeof patch !== 'object') return;
 	if (typeof patch.pcAutoToggle === 'boolean') {
 		PmCb.bridgeState.pcAutoToggle = patch.pcAutoToggle;
+	}
+
+	if (
+		typeof patch.syncTodayFights === 'number' &&
+		Number.isFinite(patch.syncTodayFights) &&
+		patch.syncDayKey === ((typeof PmCb.getTodayDayKey === 'function') ? PmCb.getTodayDayKey() : '')
+	) {
+		let statsDirty = false;
+		if (
+			typeof patch.syncDayStartSeason === 'number' &&
+			Number.isFinite(patch.syncDayStartSeason) &&
+			patch.syncDayStartSeason >= 0 &&
+			PmCb.state.dayStartSeasonFights !== Math.round(patch.syncDayStartSeason)
+		) {
+			PmCb.state.dayStartSeasonFights = Math.round(patch.syncDayStartSeason);
+			statsDirty = true;
+		}
+		const syncedFights = Math.max(0, Math.round(patch.syncTodayFights));
+		if (syncedFights > (Number(PmCb.state.sessionFights) || 0)) {
+			PmCb.state.sessionFights = syncedFights;
+			statsDirty = true;
+		}
+		if (statsDirty) {
+			if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
+			if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+		}
 	}
 
 	let dirty = false;

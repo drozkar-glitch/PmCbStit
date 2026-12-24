@@ -600,7 +600,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	body.innerHTML = `
 		<div class="pmcb-row">
 			<span class="${bp.cls}" id="pmcb-att-badge" style="cursor:pointer" title="Klikni pro ruční úpravu oslabení">${bp.text}</span>
-			<span class="pmcb-sub" id="pmcb-fights-cnt">${fightsLabel}</span>
+			<span class="pmcb-sub" id="pmcb-fights-cnt" style="cursor:pointer" title="Klikni pro ruční úpravu dnešních bojů">${fightsLabel}</span>
 		</div>
 		<div class="pmcb-row">
 			<span class="pmcb-sub"><b>${mapName}</b></span>
@@ -640,6 +640,26 @@ PmCb.renderPanel = function (forceRebuild) {
 		if (val !== null && val.trim() !== '' && Number.isFinite(Number(val))) {
 			PmCb.state.attrition = Math.max(0, Math.round(Number(val)));
 			PmCb.evaluateAutopilot(); PmCb.renderPanel(true);
+		}
+	};
+	document.getElementById('pmcb-fights-cnt').onclick = () => {
+		PmCb.touchPanelActivity(false);
+		if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
+		const val = window.prompt('Zadej dnešní počet bojů v CB:', String(PmCb.state.sessionFights || 0));
+		PmCb.touchPanelActivity(false);
+		if (val !== null && val.trim() !== '' && Number.isFinite(Number(val))) {
+			const cleanVal = Math.max(0, Math.round(Number(val)));
+			PmCb.state.sessionFights = cleanVal;
+			if (typeof PmCb.state.seasonFights === 'number' && Number.isFinite(PmCb.state.seasonFights)) {
+				if (PmCb.state.seasonFights < cleanVal) {
+					PmCb.state.seasonFights = cleanVal;
+				}
+				PmCb.state.dayStartSeasonFights = PmCb.state.seasonFights - cleanVal;
+			}
+			PmCb.state.manualFightsStamp = Date.now();
+			if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
+			PmCb.renderPanel(true);
+			if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 		}
 	};
 	document.getElementById('pmcb-btn-cal-copy').onclick = () => { PmCb.touchPanelActivity(false); PmCb.handleCopyCalib(); };
