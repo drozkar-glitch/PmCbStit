@@ -2697,6 +2697,8 @@ var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.UNLOCK_EARLY_MS = 220;
 PmCb.PREP_LEAD_SEC = 6.5;
+PmCb.CITY_ENTER_CB_LEAD_SEC = 65.0;
+PmCb.WATCHED_LOCK_HORIZON_SEC = 15000;
 PmCb.CLOSE_COOLDOWN_MS = 420;
 PmCb.LOSS_COOLDOWN_MS = 650;
 PmCb.FIGHT_IDLE_RESET_MS = 9500;
@@ -2885,7 +2887,7 @@ PmCb.getWatchedTargets = function () {
 
 		if (sig !== 'focus' && !isManual) {
 			if (!PmCb.settings.fightUnmarked || !adj) continue;
-			if (!unlocked && !(remSec <= 900 && penOk)) continue;
+			if (!unlocked && !(remSec <= (PmCb.WATCHED_LOCK_HORIZON_SEC || 15000) && penOk)) continue;
 			if (unlocked && !penOk) continue;
 		}
 
@@ -3302,7 +3304,7 @@ PmCb.evaluateAutopilot = function () {
 				(t.isFocus || PmCb.settings.fightUnmarked) &&
 				(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
 				t.remainingSec > 0 &&
-				t.remainingSec <= 15.0
+				t.remainingSec <= (PmCb.CITY_ENTER_CB_LEAD_SEC || 65.0)
 			);
 			const urgentTarget = readyInCity || soonInCity;
 			if (urgentTarget) {
@@ -3314,7 +3316,7 @@ PmCb.evaluateAutopilot = function () {
 			}
 			const nextInCity = cityTargets.find((t) => !t.unlocked && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked));
 			if (nextInCity) {
-				PmCb.state.statusText = `⏳ Ve městě • ${nextInCity.short} za ${PmCb.formatCountdown(nextInCity.remainingSec)} — vrátím se do mapy CB`;
+				PmCb.state.statusText = `⏳ Ve městě • ${nextInCity.short} za ${PmCb.formatCountdown(nextInCity.remainingSec)} — přepnu 1 min před bojem`;
 				PmCb.setTitleCommand('WAIT:MIMO_CB');
 				return;
 			}
