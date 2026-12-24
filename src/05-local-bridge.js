@@ -53,7 +53,8 @@ PmCb.buildDispecerPayload = function () {
 	const cmd = PmCb.readCurrentBridgeCmd();
 
 	let watched = [];
-	if (st.activeMap === 'gg' && typeof PmCb.getWatchedTargets === 'function') {
+	const hasKnownCbMap = Boolean(st.mapId && st.provinces && Object.keys(st.provinces).length > 0);
+	if ((st.activeMap === 'gg' || hasKnownCbMap) && typeof PmCb.getWatchedTargets === 'function') {
 		try {
 			watched = PmCb.getWatchedTargets();
 		} catch (_) {
@@ -342,7 +343,7 @@ PmCb.runBackgroundTick = function () {
 	if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
 	if (!PmCb._hooksAttached && typeof PmCb.attachProxyHooks === 'function') PmCb.attachProxyHooks();
 	if (typeof PmCb.syncFromForgeHammerGlobals === 'function') PmCb.syncFromForgeHammerGlobals();
-	if (PmCb.state && PmCb.state.activeMap === 'gg' && typeof PmCb.evaluateAutopilot === 'function') {
+	if (PmCb.state && typeof PmCb.evaluateAutopilot === 'function') {
 		PmCb.evaluateAutopilot();
 	}
 	const curCmd = PmCb.readCurrentBridgeCmd();
@@ -385,7 +386,7 @@ PmCb.bootLocalBridge = function () {
 	PmCb.startAntiThrottleWorker();
 	if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
 		document.addEventListener('visibilitychange', () => {
-			if (PmCb.state && PmCb.state.activeMap === 'gg' && typeof PmCb.evaluateAutopilot === 'function') {
+			if (PmCb.state && typeof PmCb.evaluateAutopilot === 'function') {
 				PmCb.evaluateAutopilot();
 			}
 			PmCb.syncLocalDispecer(true);

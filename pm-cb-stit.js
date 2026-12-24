@@ -3288,6 +3288,37 @@ PmCb.evaluateAutopilot = function () {
 	}
 
 	if (PmCb.state.activeMap !== 'gg' || !PmCb.state.mapId) {
+		const hasKnownProvs = Boolean(
+			PmCb.state.mapId &&
+			PmCb.state.provinces &&
+			Object.keys(PmCb.state.provinces).length > 0
+		);
+		if (hasKnownProvs && !PmCb.isOverAttritionLimit()) {
+			const cityTargets = PmCb.getWatchedTargets();
+			const readyInCity = cityTargets.find((t) => t.eligibleNow);
+			const soonInCity = cityTargets.find((t) =>
+				!t.unlocked &&
+				t.adjacent &&
+				(t.isFocus || PmCb.settings.fightUnmarked) &&
+				(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
+				t.remainingSec > 0 &&
+				t.remainingSec <= 15.0
+			);
+			const urgentTarget = readyInCity || soonInCity;
+			if (urgentTarget) {
+				PmCb.state.statusText = readyInCity
+					? `⚔️ Terč ${urgentTarget.short} je otevřený — přepínám z města do mapy CB...`
+					: `⚡ Terč ${urgentTarget.short} za ${Math.ceil(urgentTarget.remainingSec)}s — přepínám z města do mapy CB...`;
+				PmCb.setTitleCommand(`ENTER_CB:${urgentTarget.short}`);
+				return;
+			}
+			const nextInCity = cityTargets.find((t) => !t.unlocked && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked));
+			if (nextInCity) {
+				PmCb.state.statusText = `⏳ Ve městě • ${nextInCity.short} za ${PmCb.formatCountdown(nextInCity.remainingSec)} — vrátím se do mapy CB`;
+				PmCb.setTitleCommand('WAIT:MIMO_CB');
+				return;
+			}
+		}
 		PmCb.state.statusText = 'Čekám na otevření mapy Cechovních bitev...';
 		PmCb.setTitleCommand('WAIT:MIMO_CB');
 		return;
@@ -4336,7 +4367,8 @@ PmCb.buildDispecerPayload = function () {
 	const cmd = PmCb.readCurrentBridgeCmd();
 
 	let watched = [];
-	if (st.activeMap === 'gg' && typeof PmCb.getWatchedTargets === 'function') {
+	const hasKnownCbMap = Boolean(st.mapId && st.provinces && Object.keys(st.provinces).length > 0);
+	if ((st.activeMap === 'gg' || hasKnownCbMap) && typeof PmCb.getWatchedTargets === 'function') {
 		try {
 			watched = PmCb.getWatchedTargets();
 		} catch (_) {
@@ -4625,7 +4657,7 @@ PmCb.runBackgroundTick = function () {
 	if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
 	if (!PmCb._hooksAttached && typeof PmCb.attachProxyHooks === 'function') PmCb.attachProxyHooks();
 	if (typeof PmCb.syncFromForgeHammerGlobals === 'function') PmCb.syncFromForgeHammerGlobals();
-	if (PmCb.state && PmCb.state.activeMap === 'gg' && typeof PmCb.evaluateAutopilot === 'function') {
+	if (PmCb.state && typeof PmCb.evaluateAutopilot === 'function') {
 		PmCb.evaluateAutopilot();
 	}
 	const curCmd = PmCb.readCurrentBridgeCmd();
@@ -4668,7 +4700,7 @@ PmCb.bootLocalBridge = function () {
 	PmCb.startAntiThrottleWorker();
 	if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
 		document.addEventListener('visibilitychange', () => {
-			if (PmCb.state && PmCb.state.activeMap === 'gg' && typeof PmCb.evaluateAutopilot === 'function') {
+			if (PmCb.state && typeof PmCb.evaluateAutopilot === 'function') {
 				PmCb.evaluateAutopilot();
 			}
 			PmCb.syncLocalDispecer(true);

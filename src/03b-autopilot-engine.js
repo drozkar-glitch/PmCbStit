@@ -596,6 +596,37 @@ PmCb.evaluateAutopilot = function () {
 	}
 
 	if (PmCb.state.activeMap !== 'gg' || !PmCb.state.mapId) {
+		const hasKnownProvs = Boolean(
+			PmCb.state.mapId &&
+			PmCb.state.provinces &&
+			Object.keys(PmCb.state.provinces).length > 0
+		);
+		if (hasKnownProvs && !PmCb.isOverAttritionLimit()) {
+			const cityTargets = PmCb.getWatchedTargets();
+			const readyInCity = cityTargets.find((t) => t.eligibleNow);
+			const soonInCity = cityTargets.find((t) =>
+				!t.unlocked &&
+				t.adjacent &&
+				(t.isFocus || PmCb.settings.fightUnmarked) &&
+				(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
+				t.remainingSec > 0 &&
+				t.remainingSec <= 15.0
+			);
+			const urgentTarget = readyInCity || soonInCity;
+			if (urgentTarget) {
+				PmCb.state.statusText = readyInCity
+					? `⚔️ Terč ${urgentTarget.short} je otevřený — přepínám z města do mapy CB...`
+					: `⚡ Terč ${urgentTarget.short} za ${Math.ceil(urgentTarget.remainingSec)}s — přepínám z města do mapy CB...`;
+				PmCb.setTitleCommand(`ENTER_CB:${urgentTarget.short}`);
+				return;
+			}
+			const nextInCity = cityTargets.find((t) => !t.unlocked && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked));
+			if (nextInCity) {
+				PmCb.state.statusText = `⏳ Ve městě • ${nextInCity.short} za ${PmCb.formatCountdown(nextInCity.remainingSec)} — vrátím se do mapy CB`;
+				PmCb.setTitleCommand('WAIT:MIMO_CB');
+				return;
+			}
+		}
 		PmCb.state.statusText = 'Čekám na otevření mapy Cechovních bitev...';
 		PmCb.setTitleCommand('WAIT:MIMO_CB');
 		return;
