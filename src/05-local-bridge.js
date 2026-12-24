@@ -338,6 +338,42 @@ PmCb.syncLocalDispecer = async function (urgent) {
 	}
 };
 
+PmCb.runBackgroundTick = function () {
+	if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
+	if (!PmCb._hooksAttached && typeof PmCb.attachProxyHooks === 'function') PmCb.attachProxyHooks();
+	if (typeof PmCb.syncFromForgeHammerGlobals === 'function') PmCb.syncFromForgeHammerGlobals();
+	if (PmCb.state && PmCb.state.activeMap === 'gg' && typeof PmCb.evaluateAutopilot === 'function') {
+		PmCb.evaluateAutopilot();
+	}
+	const curCmd = PmCb.readCurrentBridgeCmd();
+	const urgent = curCmd !== PmCb.bridgeState.lastSentCmd;
+	PmCb.syncLocalDispecer(urgent);
+};
+
+PmCb.startAntiThrottleWorker = function () {
+	if (PmCb._bgWorkerStarted) return;
+	PmCb._bgWorkerStarted = true;
+	try {
+		if (
+			typeof Worker === 'function' &&
+			typeof Blob === 'function' &&
+			typeof URL !== 'undefined' &&
+			typeof URL.createObjectURL === 'function'
+		) {
+			const blob = new Blob(
+				['setInterval(function(){postMessage(1);},480);'],
+				{ type: 'application/javascript' }
+			);
+			const wUrl = URL.createObjectURL(blob);
+			const worker = new Worker(wUrl);
+			worker.onmessage = () => {
+				try { PmCb.runBackgroundTick(); } catch (_) {}
+			};
+			PmCb._bgWorker = worker;
+		}
+	} catch (_) {}
+};
+
 PmCb.bootLocalBridge = function () {
 	if (PmCb._bridgeBooted) return;
 	PmCb._bridgeBooted = true;
@@ -346,6 +382,15 @@ PmCb.bootLocalBridge = function () {
 		const urgent = curCmd !== PmCb.bridgeState.lastSentCmd;
 		PmCb.syncLocalDispecer(urgent);
 	}, 380);
+	PmCb.startAntiThrottleWorker();
+	if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+		document.addEventListener('visibilitychange', () => {
+			if (PmCb.state && PmCb.state.activeMap === 'gg' && typeof PmCb.evaluateAutopilot === 'function') {
+				PmCb.evaluateAutopilot();
+			}
+			PmCb.syncLocalDispecer(true);
+		});
+	}
 	setTimeout(() => PmCb.syncLocalDispecer(true), 300);
 };
 
