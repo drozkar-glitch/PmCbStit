@@ -8,6 +8,7 @@ PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
 PmCb.FIGHT_STATS_KEY = 'PmCbStit.FightStats.v1';
+PmCb.TAB_ID = PmCb.TAB_ID || (Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36));
 
 PmCb.WORLD_LETTERS = {
 	1: 'A', 2: 'B', 3: 'C', 4: 'D', 5: 'E', 6: 'F', 7: 'G', 8: 'H',
@@ -224,10 +225,18 @@ PmCb.getTodayDayKey = function () {
 PmCb.saveFightStats = function () {
 	try {
 		const st = PmCb.state;
-		const dayKey = st.statsDayKey || PmCb.getTodayDayKey();
-		st.statsDayKey = dayKey;
+		const dayKey = PmCb.getTodayDayKey();
+		if (st.statsDayKey && st.statsDayKey !== dayKey) {
+			st.statsDayKey = dayKey;
+			st.sessionFights = 0;
+			st.sessionLosses = 0;
+			st.sessionCampsBuilt = 0;
+		} else {
+			st.statsDayKey = dayKey;
+		}
 		localStorage.setItem(PmCb.FIGHT_STATS_KEY, JSON.stringify({
 			dayKey,
+			updatedByTab: PmCb.TAB_ID,
 			todayFights: Number(st.sessionFights) || 0,
 			todayLosses: Number(st.sessionLosses) || 0,
 			todayCamps: Number(st.sessionCampsBuilt) || 0,
@@ -239,18 +248,23 @@ PmCb.saveFightStats = function () {
 	} catch (_) {}
 };
 
-PmCb.loadFightStats = function () {
-	const today = PmCb.getTodayDayKey();
-	PmCb.state.statsDayKey = today;
+PmCb.syncFightStatsFromStorage = function () {
 	try {
+		const today = PmCb.getTodayDayKey();
 		const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
 		if (!raw) return;
 		const parsed = JSON.parse(raw);
 		if (!parsed || typeof parsed !== 'object') return;
 		if (parsed.dayKey === today) {
+			PmCb.state.statsDayKey = today;
 			PmCb.state.sessionFights = Math.max(0, Number(parsed.todayFights) || 0);
 			PmCb.state.sessionLosses = Math.max(0, Number(parsed.todayLosses) || 0);
 			PmCb.state.sessionCampsBuilt = Math.max(0, Number(parsed.todayCamps) || 0);
+		} else if (PmCb.state.statsDayKey !== today) {
+			PmCb.state.statsDayKey = today;
+			PmCb.state.sessionFights = 0;
+			PmCb.state.sessionLosses = 0;
+			PmCb.state.sessionCampsBuilt = 0;
 		}
 		if (typeof parsed.seasonFights === 'number' && Number.isFinite(parsed.seasonFights) && parsed.seasonFights >= 0) {
 			const nowSec = Date.now() / 1000;
@@ -269,6 +283,22 @@ PmCb.loadFightStats = function () {
 	} catch (_) {}
 };
 
+PmCb.loadFightStats = function () {
+	const today = PmCb.getTodayDayKey();
+	PmCb.state.statsDayKey = today;
+	PmCb.syncFightStatsFromStorage();
+	try {
+		const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
+		const parsed = raw ? JSON.parse(raw) : null;
+		if (parsed && parsed.dayKey && parsed.dayKey !== today) {
+			PmCb.state.sessionFights = 0;
+			PmCb.state.sessionLosses = 0;
+			PmCb.state.sessionCampsBuilt = 0;
+			PmCb.saveFightStats();
+		}
+	} catch (_) {}
+};
+
 PmCb.rolloverDayIfNeeded = function () {
 	const today = PmCb.getTodayDayKey();
 	if (PmCb.state.statsDayKey && PmCb.state.statsDayKey !== today) {
@@ -276,12 +306,34 @@ PmCb.rolloverDayIfNeeded = function () {
 		PmCb.state.sessionFights = 0;
 		PmCb.state.sessionLosses = 0;
 		PmCb.state.sessionCampsBuilt = 0;
-		PmCb.saveFightStats();
+		try {
+			const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
+			const parsed = raw ? JSON.parse(raw) : null;
+			if (parsed && parsed.dayKey === today) {
+				PmCb.state.sessionFights = Math.max(0, Number(parsed.todayFights) || 0);
+				PmCb.state.sessionLosses = Math.max(0, Number(parsed.todayLosses) || 0);
+				PmCb.state.sessionCampsBuilt = Math.max(0, Number(parsed.todayCamps) || 0);
+			} else {
+				PmCb.saveFightStats();
+			}
+		} catch (_) {
+			PmCb.saveFightStats();
+		}
 		return true;
 	}
 	if (!PmCb.state.statsDayKey) PmCb.state.statsDayKey = today;
 	return false;
 };
+
+if (!PmCb._fightStatsStorageListenerInstalled && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+	PmCb._fightStatsStorageListenerInstalled = true;
+	window.addEventListener('storage', (ev) => {
+		if (ev && ev.key === PmCb.FIGHT_STATS_KEY) {
+			PmCb.syncFightStatsFromStorage();
+			if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+		}
+	});
+}
 
 PmCb.syncSeasonStatsBoundary = function (endSec) {
 	const cleanEnd = Number(endSec) || 0;

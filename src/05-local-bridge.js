@@ -47,6 +47,7 @@ PmCb.readCurrentBridgeCmd = function () {
 };
 
 PmCb.buildDispecerPayload = function () {
+	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
 	const st = PmCb.state || {};
 	const cfg = PmCb.settings || {};
 	const cmd = PmCb.readCurrentBridgeCmd();
@@ -98,6 +99,10 @@ PmCb.buildDispecerPayload = function () {
 
 	return {
 		cmd,
+		tabId: PmCb.TAB_ID || '',
+		tabVisible: (typeof document !== 'undefined' && document.visibilityState === 'visible'),
+		fightsPersisted: true,
+		fightsDayKey: st.statsDayKey || ((typeof PmCb.getTodayDayKey === 'function') ? PmCb.getTodayDayKey() : ''),
 		armed: Boolean(st.armed),
 		userArmSeq: Number(st.userArmSeq) || 0,
 		pendingCampsCount: Object.keys(st.pendingCampPids || {}).length,

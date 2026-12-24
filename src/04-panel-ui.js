@@ -509,6 +509,7 @@ PmCb.renderPanel = function (forceRebuild) {
 		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
+	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
 	const campsTxt = (PmCb.state.sessionCampsBuilt || 0) > 0 ? ` • 🏰 ${PmCb.state.sessionCampsBuilt}` : '';
 	const seasonCntTxt = (typeof PmCb.state.seasonFights === 'number' && PmCb.state.seasonFights >= 0)
 		? ` • Kolo: ${PmCb.state.seasonFights}`
