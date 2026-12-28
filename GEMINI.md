@@ -7,6 +7,8 @@ desktopovému **PmCbDispecer** přes titulek okna `[CB:...]` a lokální most `h
 
 © 2026 Created by Pavel Mareš
 
+> **Pravidlo prostředí:** Složka **`D:\ForgeHammer`** (`[JEN ČÍST] ForgeHammer`) je přísně jen pro čtení — nikdy do ní z VS Code ani AI skriptů nezapisovat napřímo; změny se publikují přes GitHub a stahuje je aktualizátor / Dispečer.
+
 ## Architektura a klíčové soubory
 Zdroj pravdy jsou `src/*.js` + `bundle.json`; `pm-cb-stit.js` je spojený výstup (abecední pořadí, IIFE, guard `__PM_CB_STIT_LOADED__`).
 
