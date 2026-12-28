@@ -65,6 +65,7 @@ PmCb.buildDispecerPayload = function () {
 	let nextUnlockEpochSec = 0;
 	const soonestLocked = watched.find((t) =>
 		!t.unlocked &&
+		!t.atHoldCap &&
 		t.adjacent &&
 		(t.isFocus || cfg.fightUnmarked) &&
 		(cfg.ignoreLimits || t.penalty <= cfg.maxPenalty) &&
@@ -86,6 +87,8 @@ PmCb.buildDispecerPayload = function () {
 		id: t.id,
 		short: t.short,
 		isFocus: Boolean(t.isFocus),
+		isHeld: Boolean(t.isHeld),
+		atHoldCap: Boolean(t.atHoldCap),
 		penalty: t.penalty,
 		unlocked: Boolean(t.unlocked),
 		eligible: Boolean(t.eligibleNow),
@@ -126,6 +129,13 @@ PmCb.buildDispecerPayload = function () {
 		maxAttrition: cfg.maxAttrition,
 		maxPenalty: cfg.maxPenalty,
 		stopMargin: cfg.stopMargin,
+		holdStopMargin: Math.max(1, Number(cfg.holdStopMargin) || 5),
+		heldSectors: (typeof PmCb.getHeldSectorIds === 'function' && st.mapId)
+			? PmCb.getHeldSectorIds(st.mapId).map((hid) => {
+				const sm = (typeof PmCb.getSectorMeta === 'function') ? PmCb.getSectorMeta(st.mapId, hid) : null;
+				return sm ? sm.short : String(hid);
+			})
+			: [],
 		maxConsecutiveLosses: cfg.maxConsecutiveLosses,
 		fightUnmarked: Boolean(cfg.fightUnmarked),
 		ignoreLimits: Boolean(cfg.ignoreLimits),
@@ -219,6 +229,13 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (typeof patch.stopMargin === 'number' && Number.isFinite(patch.stopMargin)) {
 		PmCb.settings.stopMargin = Math.max(0, Math.min(100, Math.round(patch.stopMargin)));
 		dirty = true;
+	}
+	if (typeof patch.holdStopMargin === 'number' && Number.isFinite(patch.holdStopMargin)) {
+		PmCb.settings.holdStopMargin = Math.max(1, Math.min(100, Math.round(patch.holdStopMargin)));
+		dirty = true;
+	}
+	if (typeof patch.toggleHoldSectorId === 'number' && Number.isInteger(patch.toggleHoldSectorId) && typeof PmCb.toggleHeldSector === 'function') {
+		PmCb.toggleHeldSector(patch.toggleHoldSectorId, PmCb.state.mapId);
 	}
 
 	if (typeof patch.fightUnmarked === 'boolean' && patch.fightUnmarked !== Boolean(PmCb.settings.fightUnmarked)) {

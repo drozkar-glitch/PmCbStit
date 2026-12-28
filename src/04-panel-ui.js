@@ -64,13 +64,15 @@ PmCb.checkPanelAutoMinimize = function () {
 	}
 	const now = Date.now();
 	const panel = document.getElementById('pm-cb-panel');
+	const activeEl = document.activeElement;
 	const hasFocusedField = Boolean(
 		panel &&
-		document.activeElement &&
-		panel.contains(document.activeElement) &&
-		/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName || '')
+		activeEl &&
+		panel.contains(activeEl) &&
+		/^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName || '')
 	);
-	if (hasFocusedField && (now - PmCb.lastPanelKeyAt) < PmCb.PANEL_KEY_GRACE_MS) return;
+	const graceMs = (hasFocusedField && activeEl.tagName === 'SELECT') ? 25000 : PmCb.PANEL_KEY_GRACE_MS;
+	if (hasFocusedField && (now - PmCb.lastPanelKeyAt) < graceMs) return;
 	if ((now - PmCb.lastPanelHoverOrClickAt) >= PmCb.PANEL_AUTO_MIN_MS) {
 		PmCb.setPanelMinimized(true, true);
 	}
@@ -498,15 +500,19 @@ PmCb.renderPanel = function (forceRebuild) {
 	const seasonInfo = PmCb.state.seasonTiming || ((typeof PmCb.getSeasonTimingInfo === 'function') ? PmCb.getSeasonTimingInfo() : null);
 	const inLast12h = Boolean(PmCb.state.campCutoffActive || (seasonInfo && seasonInfo.inLast12h));
 	const sb = PmCb.getSeasonBadgeProps();
+	const effHoldMapId = (typeof PmCb.getEffectiveHoldMapId === 'function') ? PmCb.getEffectiveHoldMapId(mapId) : (mapId || 'volcano_archipelago');
+	const heldIds = (typeof PmCb.getHeldSectorIds === 'function') ? PmCb.getHeldSectorIds(effHoldMapId) : [];
+	const holdMarginVal = Math.max(1, Number(PmCb.settings.holdStopMargin) || 5);
 
 	const structSig = JSON.stringify({
 		w: wiz.active ? wiz.step : 0, wErr: wiz.errorMsg || '',
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
-		m: mapId, c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
+		m: mapId, hm: effHoldMapId, hIds: heldIds, hM: holdMarginVal,
+		c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
 		unl: unl, ao: allOpen, ac: autoCamps, l12: inLast12h, hasSb: Boolean(sb.text),
 		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
-		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
+		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
 	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
@@ -518,7 +524,15 @@ PmCb.renderPanel = function (forceRebuild) {
 		? `Dnes: ${PmCb.state.sessionFights}${seasonCntTxt} (prohry ${PmCb.state.consecutiveLosses}/${PmCb.settings.maxConsecutiveLosses})`
 		: `Dnes: ${PmCb.state.sessionFights}${seasonCntTxt}`) + campsTxt;
 
-	if (!forceRebuild && structSig === PmCb.lastStructSig) {
+	const activeBodyField = Boolean(
+		!forceRebuild &&
+		body &&
+		document.activeElement &&
+		body.contains(document.activeElement) &&
+		/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName || '')
+	);
+
+	if ((!forceRebuild && structSig === PmCb.lastStructSig) || activeBodyField) {
 		const stEl = document.getElementById('pmcb-live-status');
 		if (stEl) stEl.textContent = PmCb.state.statusText;
 		const attEl = document.getElementById('pmcb-att-badge');
@@ -530,6 +544,13 @@ PmCb.renderPanel = function (forceRebuild) {
 		for (const t of targets) {
 			const cdEl = document.getElementById(`pmcb-cd-${t.id}`);
 			if (cdEl) cdEl.textContent = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
+		}
+		for (const hid of heldIds) {
+			const hProgEl = document.getElementById(`pmcb-hprog-${hid}`);
+			if (hProgEl && PmCb.state.provinces && PmCb.state.provinces[hid] && effHoldMapId === mapId) {
+				const hp = PmCb.getOwnProgress(PmCb.state.provinces[hid]);
+				hProgEl.textContent = hp.maxProgress > 0 ? ` (${hp.progress}/${hp.maxProgress})` : '';
+			}
 		}
 		return;
 	}
@@ -577,17 +598,47 @@ PmCb.renderPanel = function (forceRebuild) {
 			const pCls = unl ? 'inf' : (t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err'));
 			const timeOrProg = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
 			const icon = t.isFocus ? '🎯' : '⚔️';
+			const holdBadge = t.isHeld ? (t.atHoldCap ? ' ✋' : ' ✋') : '';
+			const rowCls = `pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}${t.isHeld ? ' held' : ''}`;
+			const holdBtnCls = `pmcb-icon-btn pmcb-hold-btn${t.isHeld ? ' held-on' : ''}`;
+			const holdBtnTitle = t.isHeld
+				? `Zrušit držení před koncem u ${t.short}`
+				: `Držet ${t.short} před zavřením v každé točce tohoto CB`;
 			return `
-				<div class="pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}">
-					<span><b>${icon} ${t.short}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
+				<div class="${rowCls}">
+					<span><b>${icon} ${t.short}${holdBadge}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
 					<span>
 						<span class="pmcb-badge ${pCls}">${t.penalty}%</span>
-						<b id="pmcb-cd-${t.id}" style="margin:0 4px;">${timeOrProg}</b>
+						<b id="pmcb-cd-${t.id}" style="margin:0 3px;">${timeOrProg}</b>
+						<button class="${holdBtnCls}" data-id="${t.id}" title="${holdBtnTitle}">✋</button>
 						<button class="pmcb-icon-btn pmcb-test-btn" data-id="${t.id}" title="Otestovat přesun myši na ${t.short}">🔍</button>
 						<button class="pmcb-icon-btn pmcb-tune-btn" data-id="${t.id}" title="Doladit pozici ${t.short} (Mezerník / Ctrl+klik)">📌</button>
 					</span>
 				</div>`;
 		}).join('');
+
+	const holdMapList = PmCb.getMapMeta(effHoldMapId) || [];
+	const heldSet = {};
+	for (const hid of heldIds) heldSet[hid] = true;
+	const availHoldOpts = holdMapList
+		.filter((s) => !heldSet[s.id])
+		.map((s) => `<option value="${s.id}">${s.short} (${s.name.split(': ')[1] || s.name})</option>`)
+		.join('');
+	const holdChipsHtml = heldIds.length === 0
+		? `<div class="pmcb-sub">Žádný vybraný sektor — zavírá všechny do konce.</div>`
+		: `<div class="pmcb-hold-chips">${heldIds.map((hid) => {
+			const sm = PmCb.getSectorMeta(effHoldMapId, hid);
+			const sShort = sm ? sm.short : ('ID ' + hid);
+			let progPart = '';
+			if (effHoldMapId === mapId && PmCb.state.provinces && PmCb.state.provinces[hid]) {
+				const hp = PmCb.getOwnProgress(PmCb.state.provinces[hid]);
+				if (hp.maxProgress > 0) progPart = ` (${hp.progress}/${hp.maxProgress})`;
+			}
+			return `<span class="pmcb-hold-chip" title="${sm ? sm.name : sShort} — nezavírat (stop ${holdMarginVal} před koncem)">✋ ${sShort}<small id="pmcb-hprog-${hid}">${progPart}</small><button class="pmcb-hold-chip-x" data-id="${hid}" title="Odebrat ${sShort} ze seznamu nezavíraných">✖</button></span>`;
+		}).join('')}</div>`;
+	const holdMapSwitchHtml = !mapId
+		? `<button class="pmcb-btn-sec" id="pmcb-btn-hold-map" style="padding:1px 6px;font-size:10.5px;" title="Přepnout mapu pro předběžný výběr sektorů">${effHoldMapId === 'waterfall_archipelago' ? 'Vodopád ⇄' : 'Sopka ⇄'}</button>`
+		: '';
 
 	const campStyle = autoCamps ? 'border-color:#f59e0b;color:#fde68a;background:rgba(217,119,6,0.22);' : '';
 	const campBtnText = autoCamps
@@ -623,8 +674,19 @@ PmCb.renderPanel = function (forceRebuild) {
 		<div class="pmcb-card">
 			<div class="pmcb-row${dimCls}"><span>Max. postih sektoru (%):</span><input type="number" class="pmcb-input" id="pmcb-in-pen" min="0" max="100" step="5" value="${PmCb.settings.maxPenalty}"></div>
 			<div class="pmcb-row${dimCls}"><span>Stop při oslabení:</span><input type="number" class="pmcb-input" id="pmcb-in-att" min="1" max="5000" step="5" value="${PmCb.settings.maxAttrition}"></div>
-			<div class="pmcb-row"><span>Rezerva před zavřením:</span><input type="number" class="pmcb-input" id="pmcb-in-margin" min="0" max="50" step="1" value="${PmCb.settings.stopMargin}"></div>
+			<div class="pmcb-row"><span>Rezerva před zavřením (vše):</span><input type="number" class="pmcb-input" id="pmcb-in-margin" min="0" max="50" step="1" value="${PmCb.settings.stopMargin}"></div>
 			<div class="pmcb-row"><span>Stop po prohrách v řadě:</span><input type="number" class="pmcb-input" id="pmcb-in-loss" min="1" max="15" step="1" value="${PmCb.settings.maxConsecutiveLosses}"></div>
+		</div>
+		<div class="pmcb-card">
+			<div class="pmcb-row">
+				<span><b>✋ Nezavírat v CB:</b> ${holdMapSwitchHtml}</span>
+				<span class="pmcb-sub" title="Kolik bojů před koncem zastavit u vybraných sektorů níže">před koncem: <input type="number" class="pmcb-input" id="pmcb-in-hold-margin" min="1" max="100" step="1" value="${holdMarginVal}" style="width:44px;"></span>
+			</div>
+			<select class="pmcb-select" id="pmcb-hold-add-sel" style="width:100%;">
+				<option value="">+ Vyber sektor ze seznamu...</option>
+				${availHoldOpts}
+			</select>
+			${holdChipsHtml}
 		</div>
 		<div class="pmcb-targets">${targetsHtml}</div>
 		<div class="pmcb-row">
@@ -694,6 +756,50 @@ PmCb.renderPanel = function (forceRebuild) {
 		PmCb.settings.maxConsecutiveLosses = Math.max(1, Math.min(15, Math.round(Number(e.target.value) || 3)));
 		PmCb.saveSettings(); PmCb.evaluateAutopilot(); PmCb.renderPanel(true);
 	};
+	const holdMarginIn = document.getElementById('pmcb-in-hold-margin');
+	if (holdMarginIn) {
+		holdMarginIn.onchange = (e) => {
+			PmCb.settings.holdStopMargin = Math.max(1, Math.min(100, Math.round(Number(e.target.value) || 5)));
+			PmCb.saveSettings(); PmCb.evaluateAutopilot(); PmCb.renderPanel(true);
+			if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+		};
+	}
+	const holdAddSel = document.getElementById('pmcb-hold-add-sel');
+	if (holdAddSel) {
+		holdAddSel.onmousedown = () => PmCb.touchPanelActivity(true);
+		holdAddSel.onchange = (e) => {
+			const val = e.target.value;
+			e.target.value = '';
+			try { e.target.blur(); } catch (_) {}
+			PmCb.touchPanelActivity(false);
+			if (val !== '' && Number.isFinite(Number(val))) {
+				PmCb.addHeldSector(Number(val), effHoldMapId);
+			}
+		};
+	}
+	const holdMapBtn = document.getElementById('pmcb-btn-hold-map');
+	if (holdMapBtn) {
+		holdMapBtn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			PmCb.settings.holdPreviewMapId = (effHoldMapId === 'volcano_archipelago')
+				? 'waterfall_archipelago'
+				: 'volcano_archipelago';
+			PmCb.saveSettings();
+			PmCb.renderPanel(true);
+		};
+	}
+	body.querySelectorAll('.pmcb-hold-chip-x').forEach((b) => {
+		b.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			PmCb.removeHeldSector(Number(b.dataset.id) || 0, effHoldMapId);
+		};
+	});
+	body.querySelectorAll('.pmcb-hold-btn').forEach((b) => {
+		b.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			PmCb.toggleHeldSector(Number(b.dataset.id) || 0, effHoldMapId);
+		};
+	});
 	document.getElementById('pmcb-btn-toggle').onclick = () => { PmCb.touchPanelActivity(false); PmCb.toggleArmed(); };
 	document.getElementById('pmcb-btn-calib').onclick = () => { PmCb.touchPanelActivity(false); PmCb.startCalibWizard(); };
 

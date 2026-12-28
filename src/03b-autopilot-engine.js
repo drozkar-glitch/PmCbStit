@@ -119,6 +119,19 @@ PmCb.getOwnProgress = function (prov) {
 	return { progress: ownProg, maxProgress: maxProg };
 };
 
+PmCb.getEffectiveStopMargin = function (provId, mapId) {
+	const baseMargin = Math.max(0, Number(PmCb.settings.stopMargin) || 0);
+	const mId = mapId || PmCb.state.mapId;
+	const isHeld = typeof PmCb.isSectorHeld === 'function' && PmCb.isSectorHeld(provId, mId);
+	const holdMargin = isHeld ? Math.max(1, Number(PmCb.settings.holdStopMargin) || 5) : 0;
+	return {
+		isHeld,
+		holdMargin,
+		effMargin: Math.max(baseMargin, holdMargin),
+		isHoldReason: isHeld && holdMargin >= baseMargin && holdMargin > 0
+	};
+};
+
 PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 	const pid = Number(provId ?? 0) || 0;
 	const prov = PmCb.state.provinces[pid];
@@ -153,8 +166,10 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 	}
 
 	const prog = PmCb.getOwnProgress(prov);
-	if (PmCb.settings.stopMargin > 0 && prog.maxProgress > 0 && prog.progress >= (prog.maxProgress - PmCb.settings.stopMargin)) {
-		return { ok: false, code: `REZERVA_${prog.progress}_${prog.maxProgress}`, unlocked: true };
+	const hm = PmCb.getEffectiveStopMargin(pid, PmCb.state.mapId);
+	if (hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin)) {
+		const tag = hm.isHoldReason ? 'DRZIM' : 'REZERVA';
+		return { ok: false, code: `${tag}_${prog.progress}_${prog.maxProgress}`, unlocked: true, isHeld: hm.isHeld, atHoldCap: true, prov, prog };
 	}
 
 	const now = nowSec || PmCb.nowSecForAutopilot();
@@ -201,12 +216,16 @@ PmCb.getWatchedTargets = function () {
 
 		const check = PmCb.checkProvinceEligibility(prov.id, now, { allowWithoutFocus: isManual || PmCb.settings.fightUnmarked });
 		const prog = PmCb.getOwnProgress(prov);
+		const hm = PmCb.getEffectiveStopMargin(prov.id, PmCb.state.mapId);
+		const atHoldCap = Boolean(hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin));
 		items.push({
 			id: prov.id,
 			short: prov.short,
 			name: prov.name,
 			signal: sig,
 			isFocus: sig === 'focus',
+			isHeld: hm.isHeld,
+			atHoldCap: atHoldCap,
 			adjacent: adj,
 			penalty: prov.gainAttritionChance,
 			remainingSec: remSec,
@@ -397,6 +416,7 @@ PmCb.triggerCloseAndNext = function (reason) {
 	const immediateNext = watched.find((t) =>
 		t.eligibleNow ||
 		(!t.unlocked &&
+			!t.atHoldCap &&
 			t.adjacent &&
 			(t.isFocus || PmCb.settings.fightUnmarked) &&
 			(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
@@ -608,6 +628,7 @@ PmCb.evaluateAutopilot = function () {
 			const readyInCity = cityTargets.find((t) => t.eligibleNow);
 			const soonInCity = cityTargets.find((t) =>
 				!t.unlocked &&
+				!t.atHoldCap &&
 				t.adjacent &&
 				(t.isFocus || PmCb.settings.fightUnmarked) &&
 				(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
@@ -622,7 +643,7 @@ PmCb.evaluateAutopilot = function () {
 				PmCb.setTitleCommand(`ENTER_CB:${urgentTarget.short}`);
 				return;
 			}
-			const nextInCity = cityTargets.find((t) => !t.unlocked && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked));
+			const nextInCity = cityTargets.find((t) => !t.unlocked && !t.atHoldCap && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked));
 			if (nextInCity) {
 				PmCb.state.statusText = `⏳ Ve městě • ${nextInCity.short} za ${PmCb.formatCountdown(nextInCity.remainingSec)} — přepnu 1 min před bojem`;
 				PmCb.setTitleCommand('WAIT:MIMO_CB');
@@ -745,7 +766,9 @@ PmCb.evaluateAutopilot = function () {
 			} else {
 				const p = check.prov;
 				const pr = check.prog;
-				const progTxt = pr.maxProgress > 0 ? ` (${pr.progress}/${pr.maxProgress})` : '';
+				const hmNow = PmCb.getEffectiveStopMargin(p.id, PmCb.state.mapId);
+				const holdNote = hmNow.isHeld ? ` [✋-${hmNow.holdMargin}]` : '';
+				const progTxt = pr.maxProgress > 0 ? ` (${pr.progress}/${pr.maxProgress}${holdNote})` : holdNote;
 				const attLabel = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
 				const icon = (curSig === 'focus') ? '🎯' : '⚔️';
 				const unlTag = PmCb.settings.ignoreLimits ? ' ♾️' : '';
@@ -803,6 +826,7 @@ PmCb.evaluateAutopilot = function () {
 
 	const prepCandidate = targets.find((t) =>
 		!t.unlocked &&
+		!t.atHoldCap &&
 		t.adjacent &&
 		(t.isFocus || PmCb.settings.fightUnmarked) &&
 		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
@@ -830,6 +854,7 @@ PmCb.evaluateAutopilot = function () {
 
 	const soonestFightLock = targets.find((t) =>
 		!t.unlocked &&
+		!t.atHoldCap &&
 		t.adjacent &&
 		(t.isFocus || PmCb.settings.fightUnmarked) &&
 		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty)
@@ -856,7 +881,7 @@ PmCb.evaluateAutopilot = function () {
 	PmCb.state.activeTargetId = null;
 	PmCb.state.activeBuildTargetId = null;
 
-	const nextLocked = targets.find((t) => !t.unlocked && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked));
+	const nextLocked = targets.find((t) => !t.unlocked && !t.atHoldCap && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked));
 	if (nextLocked) {
 		const penNote = (PmCb.settings.ignoreLimits || nextLocked.penalty <= PmCb.settings.maxPenalty)
 			? `${nextLocked.penalty}% OK`
@@ -864,6 +889,13 @@ PmCb.evaluateAutopilot = function () {
 		const tagIcon = nextLocked.isFocus ? '🎯 ' : '';
 		PmCb.state.statusText = `⏳ Čekám na ${tagIcon}${nextLocked.short}: ${PmCb.formatCountdown(nextLocked.remainingSec)} (${penNote})`;
 		PmCb.setTitleCommand(`WAIT:${nextLocked.short}_${Math.ceil(nextLocked.remainingSec)}s`);
+		return;
+	}
+
+	const heldPaused = targets.find((t) => t.unlocked && t.adjacent && t.atHoldCap && String(t.reason || '').indexOf('DRZIM_') === 0);
+	if (heldPaused) {
+		PmCb.state.statusText = `✋ Držím před koncem: ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — čekám na další sektor`;
+		PmCb.setTitleCommand(`WAIT:DRZIM_${heldPaused.short}`);
 		return;
 	}
 

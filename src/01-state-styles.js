@@ -3,7 +3,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.3.0';
+PmCb.VERSION = '1.3.1';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -37,6 +37,13 @@ PmCb.getWorldDefaults = function () {
 		maxPenalty: 20,
 		maxAttrition: isH ? 110 : 40,
 		stopMargin: 0,
+		holdStopMargin: 5,
+		holdSeasonEndSec: 0,
+		holdPreviewMapId: 'volcano_archipelago',
+		holdSectorsByMap: {
+			volcano_archipelago: [],
+			waterfall_archipelago: []
+		},
 		ignoreLimits: false,
 		fightUnmarked: true,
 		maxConsecutiveLosses: 3,
@@ -49,6 +56,20 @@ PmCb.getWorldDefaults = function () {
 
 PmCb.DEFAULT_SETTINGS = PmCb.getWorldDefaults();
 
+PmCb.sanitizeHeldMapList = function (arr) {
+	if (!Array.isArray(arr)) return [];
+	const seen = {};
+	const out = [];
+	for (const raw of arr) {
+		const id = Number(raw);
+		if (Number.isInteger(id) && id >= 0 && id <= 80 && !seen[id]) {
+			seen[id] = true;
+			out.push(id);
+		}
+	}
+	return out;
+};
+
 PmCb.loadSettings = function () {
 	const defs = PmCb.getWorldDefaults();
 	try {
@@ -56,8 +77,24 @@ PmCb.loadSettings = function () {
 		const parsed = raw ? JSON.parse(raw) : {};
 		const merged = Object.assign({}, defs, parsed || {});
 		merged.maxPenalty = Number.isFinite(Number(merged.maxPenalty)) ? Math.max(0, Math.min(100, Number(merged.maxPenalty))) : defs.maxPenalty;
-		merged.maxAttrition = Number.isFinite(Number(merged.maxAttrition)) ? Math.max(1, Math.min(1000, Number(merged.maxAttrition))) : defs.maxAttrition;
+		merged.maxAttrition = Number.isFinite(Number(merged.maxAttrition)) ? Math.max(1, Math.min(5000, Number(merged.maxAttrition))) : defs.maxAttrition;
 		merged.stopMargin = Number.isFinite(Number(merged.stopMargin)) ? Math.max(0, Math.min(100, Number(merged.stopMargin))) : 0;
+		merged.holdStopMargin = Number.isFinite(Number(merged.holdStopMargin))
+			? Math.max(1, Math.min(100, Math.round(Number(merged.holdStopMargin))))
+			: 5;
+		merged.holdSeasonEndSec = Number.isFinite(Number(merged.holdSeasonEndSec))
+			? Math.max(0, Math.round(Number(merged.holdSeasonEndSec)))
+			: 0;
+		merged.holdPreviewMapId = (merged.holdPreviewMapId === 'waterfall_archipelago')
+			? 'waterfall_archipelago'
+			: 'volcano_archipelago';
+		const rawHoldMap = (parsed && parsed.holdSectorsByMap && typeof parsed.holdSectorsByMap === 'object')
+			? parsed.holdSectorsByMap
+			: {};
+		merged.holdSectorsByMap = {
+			volcano_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.volcano_archipelago),
+			waterfall_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.waterfall_archipelago)
+		};
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
 		merged.fightUnmarked = ('fightUnmarked' in (parsed || {})) ? Boolean(parsed.fightUnmarked) : true;
 		merged.respectIgnore = ('respectIgnore' in (parsed || {})) ? Boolean(parsed.respectIgnore) : true;
@@ -79,6 +116,99 @@ PmCb.saveSettings = function () {
 	try {
 		localStorage.setItem(PmCb.STORAGE_KEY, JSON.stringify(PmCb.settings));
 	} catch (_) {}
+};
+
+PmCb.getEffectiveHoldMapId = function (explicitMapId) {
+	if (explicitMapId === 'volcano_archipelago' || explicitMapId === 'waterfall_archipelago') return explicitMapId;
+	const liveMap = PmCb.state && PmCb.state.mapId;
+	if (liveMap === 'volcano_archipelago' || liveMap === 'waterfall_archipelago') return liveMap;
+	return (PmCb.settings && PmCb.settings.holdPreviewMapId === 'waterfall_archipelago')
+		? 'waterfall_archipelago'
+		: 'volcano_archipelago';
+};
+
+PmCb.getHeldSectorIds = function (mapId) {
+	const mId = PmCb.getEffectiveHoldMapId(mapId);
+	if (!PmCb.settings.holdSectorsByMap || typeof PmCb.settings.holdSectorsByMap !== 'object') {
+		PmCb.settings.holdSectorsByMap = { volcano_archipelago: [], waterfall_archipelago: [] };
+	}
+	const list = PmCb.settings.holdSectorsByMap[mId];
+	return Array.isArray(list) ? list : [];
+};
+
+PmCb.isSectorHeld = function (provId, mapId) {
+	const pid = Number(provId);
+	if (!Number.isInteger(pid) || pid < 0) return false;
+	const mId = mapId || (PmCb.state && PmCb.state.mapId);
+	if (mId !== 'volcano_archipelago' && mId !== 'waterfall_archipelago') return false;
+	return PmCb.getHeldSectorIds(mId).indexOf(pid) >= 0;
+};
+
+PmCb.stampCurrentSeasonForHeldSectors = function () {
+	const nowSec = (typeof PmCb.getGameNowSec === 'function') ? PmCb.getGameNowSec() : Math.floor(Date.now() / 1000);
+	const srvEnd = Number(PmCb.state && PmCb.state.serverSeasonEndSec) || 0;
+	const calEnd = (typeof PmCb.getCalendarSeasonEndSec === 'function') ? (Number(PmCb.getCalendarSeasonEndSec(nowSec)) || 0) : 0;
+	const activeEnd = (srvEnd > nowSec) ? srvEnd : ((calEnd > nowSec) ? calEnd : 0);
+	if (activeEnd > nowSec) {
+		PmCb.settings.holdSeasonEndSec = activeEnd;
+	} else if ((Number(PmCb.settings.holdSeasonEndSec) || 0) <= nowSec) {
+		// Nastaveno mezi koly CB (napr. Po–Ct pred 8:00): adoptuje se pri startu noveho CB.
+		PmCb.settings.holdSeasonEndSec = 0;
+	}
+};
+
+PmCb.syncHeldSectorsSeasonBoundary = function (exactEndSec) {
+	const endSec = Number(exactEndSec) || 0;
+	if (endSec <= 0 || !PmCb.settings) return;
+	const prevEnd = Number(PmCb.settings.holdSeasonEndSec) || 0;
+	if (prevEnd <= 0) {
+		PmCb.settings.holdSeasonEndSec = endSec;
+		PmCb.saveSettings();
+		return;
+	}
+	if (endSec > (prevEnd + 43200)) {
+		PmCb.settings.holdSectorsByMap = {
+			volcano_archipelago: [],
+			waterfall_archipelago: []
+		};
+		PmCb.settings.holdSeasonEndSec = endSec;
+		PmCb.saveSettings();
+	}
+};
+
+PmCb.addHeldSector = function (provId, mapId) {
+	const pid = Number(provId);
+	if (!Number.isInteger(pid) || pid < 0) return false;
+	const mId = PmCb.getEffectiveHoldMapId(mapId);
+	const list = PmCb.getHeldSectorIds(mId).slice();
+	if (list.indexOf(pid) >= 0) return false;
+	list.push(pid);
+	PmCb.settings.holdSectorsByMap[mId] = PmCb.sanitizeHeldMapList(list);
+	PmCb.stampCurrentSeasonForHeldSectors();
+	PmCb.saveSettings();
+	if (typeof PmCb.evaluateAutopilot === 'function') PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	return true;
+};
+
+PmCb.removeHeldSector = function (provId, mapId) {
+	const pid = Number(provId);
+	const mId = PmCb.getEffectiveHoldMapId(mapId);
+	const list = PmCb.getHeldSectorIds(mId);
+	if (list.indexOf(pid) < 0) return false;
+	PmCb.settings.holdSectorsByMap[mId] = list.filter((x) => x !== pid);
+	PmCb.saveSettings();
+	if (typeof PmCb.evaluateAutopilot === 'function') PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	return true;
+};
+
+PmCb.toggleHeldSector = function (provId, mapId) {
+	const mId = PmCb.getEffectiveHoldMapId(mapId);
+	if (PmCb.isSectorHeld(provId, mId)) return PmCb.removeHeldSector(provId, mId);
+	return PmCb.addHeldSector(provId, mId);
 };
 
 PmCb.loadCalibStore = function () {
@@ -647,6 +777,20 @@ PmCb.injectStyles = function () {
 			padding: 3px 6px; border-radius: 5px; background: rgba(148,163,184,0.1); font-size: 11px;
 		}
 		.pmcb-trow.active { outline: 1.5px solid var(--pmcb-ok); background: rgba(16,185,129,0.14); }
+		.pmcb-trow.held { border-left: 2.5px solid var(--pmcb-warn); }
+		.pmcb-icon-btn.held-on { background: rgba(245, 158, 11, 0.24); color: var(--pmcb-warn); }
+		.pmcb-hold-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+		.pmcb-hold-chip {
+			display: inline-flex; align-items: center; gap: 4px;
+			padding: 2px 6px; border-radius: 999px; font-size: 11px; font-weight: 700;
+			background: rgba(245, 158, 11, 0.2); color: var(--pmcb-warn);
+			border: 1px solid rgba(245, 158, 11, 0.5);
+		}
+		.pmcb-hold-chip-x {
+			cursor: pointer; border: 0; background: transparent; color: inherit;
+			font: 800 11px/1 inherit; padding: 0 2px; opacity: 0.85;
+		}
+		.pmcb-hold-chip-x:hover { opacity: 1; color: var(--pmcb-err); }
 		.pmcb-calib-target {
 			padding: 6px 8px; border-radius: 6px; font-weight: 800; font-size: 13px;
 			background: rgba(245, 158, 11, 0.2); border: 1.5px solid var(--pmcb-accent); color: var(--pmcb-text);

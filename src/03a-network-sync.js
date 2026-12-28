@@ -213,6 +213,9 @@ PmCb.ingestSeasonEndFromDto = function (dto, nowSec) {
 		if (endCyc === 4) return false;
 		const exactMon0800 = PmCb.pragueDate0800ToUnixSec(p.year, p.month, p.day);
 		PmCb.state.serverSeasonEndSec = exactMon0800;
+		if (typeof PmCb.syncHeldSectorsSeasonBoundary === 'function') {
+			PmCb.syncHeldSectorsSeasonBoundary(exactMon0800);
+		}
 		if (PmCb.settings && PmCb.settings.knownSeasonEndSec !== exactMon0800) {
 			PmCb.settings.knownSeasonEndSec = exactMon0800;
 			if (typeof PmCb.saveSettings === 'function') PmCb.saveSettings();
@@ -1229,7 +1232,11 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 			const chkManual = PmCb.checkProvinceEligibility(previewPid, null, { allowWithoutFocus: true });
 			if (!chkManual.ok) {
 				const sLbl = PmCb.state.provinces[previewPid]?.short || ('ID ' + previewPid);
-				PmCb.state.statusText = `⚠️ Ručně otevřený ${sLbl} přeskočen (${chkManual.code})`;
+				if (String(chkManual.code || '').indexOf('DRZIM_') === 0) {
+					PmCb.state.statusText = `✋ Sektor ${sLbl} je nastaven jako nezavírat (${chkManual.code})`;
+				} else {
+					PmCb.state.statusText = `⚠️ Ručně otevřený ${sLbl} přeskočen (${chkManual.code})`;
+				}
 				if (chkManual.code === 'STOP_ZNACKA') {
 					PmCb.triggerCloseAndNext('STOP_ZNACKA');
 					return;
