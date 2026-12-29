@@ -28,6 +28,8 @@ Zdroj pravdy jsou `src/*.js` + `bundle.json`; `pm-cb-stit.js` je spojený výstu
 - Telemetrie posílá `campPid / campUsed / campWant / campUsedSrc / campShort` (s `pendingUrgent` frontou při `inFlight`), aby Dispečer brzdil jen podle ověřených serverových dat a nezastavil se po 1. táboru kvůli odhadu.
 
 ## Poslední hotové změny
+- 2026-12-29:
+  - **Výchozí úplné skrytí plovoucího panelu ve hře (`panelHidden: true` + `Alt+S` + dálkové přepínání z Dispečera):** v `01-state-styles.js`, `04-panel-ui.js` a `05-local-bridge.js` je plovoucí panel `#pm-cb-panel` ve výchozím stavu na zkalibrované mapě úplně skrytý (`display: none`), aby nepřekážel ve hře, když se vše ovládá z PC Dispečera a mobilu. Automaticky se zobrazí pouze tehdy, když na mapě chybí 6bodová kalibrace nebo běží průvodce kalibrací, případně na přepnutí klávesovou zkratkou `Alt+S`, křížkem `✕` v hlavičce panelu nebo tlačítkem `👁️ Panel Štítu ve hře` z Dispečera/mobilu.
 - 2026-12-28:
   - **Trvalé nezavírání vybraných sektorů ze seznamu v každé točce kola CB (`✋ Nezavírat v CB`):** v `01-state-styles.js`, `03a-network-sync.js`, `03b-autopilot-engine.js`, `04-panel-ui.js` a `05-local-bridge.js` přidán výběr sektorů ze seznamu pro obě mapy zvlášť (`holdSectorsByMap` pro **Sopku** i **Vodopád**, + přepínač `✋` přímo u řádku sektoru v TOP 6 a nastavitelný počet bojů `před koncem`, výchozích `5`). Autopilot u vybraných sektorů v každé točce celého 11denního kola CB automaticky zastaví před zavřením (`NEXT:DRZIM_<prog>_<max>`), zatímco ostatní sektory normálně zavírá; seznam držených sektorů se automaticky vyčistí až při startu dalšího 11denního kola CB (včetně podpory předběžného nastavení před čtvrtečním startem CB).
 - 2026-12-24:

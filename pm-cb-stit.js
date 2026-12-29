@@ -52,9 +52,11 @@ PmCb.getWorldDefaults = function () {
 		},
 		ignoreLimits: false,
 		fightUnmarked: true,
+		autoBuildCamps: false,
 		maxConsecutiveLosses: 3,
 		respectIgnore: true,
 		soundEnabled: true,
+		panelHidden: true,
 		panelMinimized: false,
 		panelPos: { top: 68, left: 16 }
 	};
@@ -102,8 +104,10 @@ PmCb.loadSettings = function () {
 			waterfall_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.waterfall_archipelago)
 		};
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
+		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
 		merged.fightUnmarked = ('fightUnmarked' in (parsed || {})) ? Boolean(parsed.fightUnmarked) : true;
 		merged.respectIgnore = ('respectIgnore' in (parsed || {})) ? Boolean(parsed.respectIgnore) : true;
+		merged.panelHidden = ('panelHidden' in (parsed || {})) ? Boolean(parsed.panelHidden) : true;
 		merged.maxConsecutiveLosses = Number.isFinite(Number(merged.maxConsecutiveLosses))
 			? Math.max(1, Math.min(15, Math.round(Number(merged.maxConsecutiveLosses))))
 			: 3;
@@ -811,7 +815,6 @@ PmCb.injectStyles = function () {
 	document.head.appendChild(style);
 };
 
-
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.MAP_LABELS = {
@@ -1290,7 +1293,6 @@ PmCb.resolveSectorScreenTarget = function (mapId, provId) {
 		candidates
 	};
 };
-
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -2843,7 +2845,6 @@ PmCb.attachProxyHooks = function () {
 	return true;
 };
 
-
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.UNLOCK_EARLY_MS = 220;
@@ -3763,7 +3764,6 @@ PmCb.evaluateAutopilot = function () {
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };
 
-
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.PANEL_AUTO_MIN_MS = 5000;
@@ -3800,6 +3800,35 @@ PmCb.touchPanelActivity = function (isKey) {
 	const now = Date.now();
 	PmCb.lastPanelHoverOrClickAt = now;
 	if (isKey) PmCb.lastPanelKeyAt = now;
+};
+
+PmCb.shouldShowBrowserPanel = function () {
+	if (PmCb.state.activeMap !== 'gg') return false;
+	if ((PmCb.state.calibWizard && PmCb.state.calibWizard.active) || PmCb.fineTuneTargetId !== null) {
+		return true;
+	}
+	if (PmCb.state.mapId && typeof PmCb.getMapCalibration === 'function' && !PmCb.getMapCalibration(PmCb.state.mapId)) {
+		return true;
+	}
+	return !Boolean(PmCb.settings.panelHidden);
+};
+
+PmCb.setPanelHidden = function (hiddenState, saveToStorage) {
+	const nextHidden = Boolean(hiddenState);
+	const panel = document.getElementById('pm-cb-panel');
+	if (nextHidden && panel && document.activeElement && panel.contains(document.activeElement)) {
+		try { document.activeElement.blur(); } catch (_) {}
+	}
+	PmCb.settings.panelHidden = nextHidden;
+	if (!nextHidden) {
+		PmCb.settings.panelMinimized = false;
+		if (panel) panel.classList.remove('pmcb-minimized');
+		PmCb.touchPanelActivity(false);
+	}
+	if (saveToStorage !== false) PmCb.saveSettings();
+	PmCb.updatePanelVisibility();
+	if (!nextHidden) PmCb.renderPanel(true);
+	if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 };
 
 PmCb.setPanelMinimized = function (minState, saveToStorage) {
@@ -4090,6 +4119,12 @@ PmCb.onGlobalPointerUp = function (e) {
 };
 
 PmCb.onGlobalKeyDown = function (e) {
+	if (e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat && String(e.code || '') === 'KeyS') {
+		e.preventDefault();
+		e.stopPropagation();
+		PmCb.setPanelHidden(!Boolean(PmCb.settings.panelHidden), true);
+		return;
+	}
 	const panel = document.getElementById('pm-cb-panel');
 	if (panel && document.activeElement && panel.contains(document.activeElement)) {
 		PmCb.touchPanelActivity(true);
@@ -4131,6 +4166,7 @@ PmCb.ensurePanelDom = function () {
 			<div>
 				<button class="pmcb-icon-btn" id="pmcb-btn-sound" title="Zvuky zap/vyp">🔊</button>
 				<button class="pmcb-icon-btn" id="pmcb-btn-min" title="Minimalizovat / Rozbalit">—</button>
+				<button class="pmcb-icon-btn" id="pmcb-btn-hide" title="Úplně skrýt panel ve hře (zobrazit zpět: Alt+S nebo z Dispečera)">✕</button>
 			</div>
 		</div>
 		<div class="pmcb-body" id="pmcb-body"></div>`;
@@ -4180,12 +4216,15 @@ PmCb.ensurePanelDom = function () {
 	document.getElementById('pmcb-btn-min').onclick = () => {
 		PmCb.setPanelMinimized(!PmCb.settings.panelMinimized, true);
 	};
+	document.getElementById('pmcb-btn-hide').onclick = () => {
+		PmCb.setPanelHidden(true, true);
+	};
 	return panel;
 };
 
 PmCb.updatePanelVisibility = function () {
 	const panel = PmCb.ensurePanelDom();
-	const show = (PmCb.state.activeMap === 'gg');
+	const show = PmCb.shouldShowBrowserPanel();
 	panel.style.display = show ? 'block' : 'none';
 	if (show && !PmCb.settings.panelMinimized) PmCb.touchPanelActivity(false);
 };
@@ -4216,6 +4255,10 @@ PmCb.getSeasonBadgeProps = function () {
 PmCb.renderPanel = function (forceRebuild) {
 	if (PmCb.state.activeMap !== 'gg') return;
 	const panel = PmCb.ensurePanelDom();
+	if (!PmCb.shouldShowBrowserPanel()) {
+		panel.style.display = 'none';
+		return;
+	}
 	panel.style.display = 'block';
 
 	const dot = document.getElementById('pmcb-dot');
@@ -4605,7 +4648,6 @@ if (document.readyState === 'loading') {
 	PmCb.boot();
 }
 
-
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.BRIDGE_PORT = 17580;
@@ -4745,6 +4787,7 @@ PmCb.buildDispecerPayload = function () {
 		fightUnmarked: Boolean(cfg.fightUnmarked),
 		ignoreLimits: Boolean(cfg.ignoreLimits),
 		autoBuildCamps: Boolean(cfg.autoBuildCamps),
+		panelHidden: Boolean(cfg.panelHidden),
 		campCutoffActive: Boolean(st.campCutoffActive),
 		seasonRemainingTxt,
 		sessionFights: st.sessionFights || 0,
@@ -4854,6 +4897,10 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (typeof patch.autoBuildCamps === 'boolean' && patch.autoBuildCamps !== Boolean(PmCb.settings.autoBuildCamps)) {
 		if (typeof PmCb.toggleAutoBuildCamps === 'function') PmCb.toggleAutoBuildCamps();
 		else { PmCb.settings.autoBuildCamps = patch.autoBuildCamps; dirty = true; }
+	}
+	if (typeof patch.panelHidden === 'boolean' && patch.panelHidden !== Boolean(PmCb.settings.panelHidden)) {
+		if (typeof PmCb.setPanelHidden === 'function') PmCb.setPanelHidden(patch.panelHidden, true);
+		else { PmCb.settings.panelHidden = patch.panelHidden; dirty = true; }
 	}
 	if (typeof patch.armed === 'boolean' && patch.armed !== Boolean(PmCb.state.armed)) {
 		if (typeof PmCb.toggleArmed === 'function') PmCb.toggleArmed(patch.armed, true);
@@ -5018,4 +5065,5 @@ PmCb.bootLocalBridge = function () {
 };
 
 PmCb.bootLocalBridge();
+
 })();

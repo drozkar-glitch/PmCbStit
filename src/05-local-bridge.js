@@ -140,6 +140,7 @@ PmCb.buildDispecerPayload = function () {
 		fightUnmarked: Boolean(cfg.fightUnmarked),
 		ignoreLimits: Boolean(cfg.ignoreLimits),
 		autoBuildCamps: Boolean(cfg.autoBuildCamps),
+		panelHidden: Boolean(cfg.panelHidden),
 		campCutoffActive: Boolean(st.campCutoffActive),
 		seasonRemainingTxt,
 		sessionFights: st.sessionFights || 0,
@@ -249,6 +250,10 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (typeof patch.autoBuildCamps === 'boolean' && patch.autoBuildCamps !== Boolean(PmCb.settings.autoBuildCamps)) {
 		if (typeof PmCb.toggleAutoBuildCamps === 'function') PmCb.toggleAutoBuildCamps();
 		else { PmCb.settings.autoBuildCamps = patch.autoBuildCamps; dirty = true; }
+	}
+	if (typeof patch.panelHidden === 'boolean' && patch.panelHidden !== Boolean(PmCb.settings.panelHidden)) {
+		if (typeof PmCb.setPanelHidden === 'function') PmCb.setPanelHidden(patch.panelHidden, true);
+		else { PmCb.settings.panelHidden = patch.panelHidden; dirty = true; }
 	}
 	if (typeof patch.armed === 'boolean' && patch.armed !== Boolean(PmCb.state.armed)) {
 		if (typeof PmCb.toggleArmed === 'function') PmCb.toggleArmed(patch.armed, true);

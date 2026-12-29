@@ -39,6 +39,35 @@ PmCb.touchPanelActivity = function (isKey) {
 	if (isKey) PmCb.lastPanelKeyAt = now;
 };
 
+PmCb.shouldShowBrowserPanel = function () {
+	if (PmCb.state.activeMap !== 'gg') return false;
+	if ((PmCb.state.calibWizard && PmCb.state.calibWizard.active) || PmCb.fineTuneTargetId !== null) {
+		return true;
+	}
+	if (PmCb.state.mapId && typeof PmCb.getMapCalibration === 'function' && !PmCb.getMapCalibration(PmCb.state.mapId)) {
+		return true;
+	}
+	return !Boolean(PmCb.settings.panelHidden);
+};
+
+PmCb.setPanelHidden = function (hiddenState, saveToStorage) {
+	const nextHidden = Boolean(hiddenState);
+	const panel = document.getElementById('pm-cb-panel');
+	if (nextHidden && panel && document.activeElement && panel.contains(document.activeElement)) {
+		try { document.activeElement.blur(); } catch (_) {}
+	}
+	PmCb.settings.panelHidden = nextHidden;
+	if (!nextHidden) {
+		PmCb.settings.panelMinimized = false;
+		if (panel) panel.classList.remove('pmcb-minimized');
+		PmCb.touchPanelActivity(false);
+	}
+	if (saveToStorage !== false) PmCb.saveSettings();
+	PmCb.updatePanelVisibility();
+	if (!nextHidden) PmCb.renderPanel(true);
+	if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+};
+
 PmCb.setPanelMinimized = function (minState, saveToStorage) {
 	const nextMin = Boolean(minState);
 	const panel = document.getElementById('pm-cb-panel');
@@ -327,6 +356,12 @@ PmCb.onGlobalPointerUp = function (e) {
 };
 
 PmCb.onGlobalKeyDown = function (e) {
+	if (e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat && String(e.code || '') === 'KeyS') {
+		e.preventDefault();
+		e.stopPropagation();
+		PmCb.setPanelHidden(!Boolean(PmCb.settings.panelHidden), true);
+		return;
+	}
 	const panel = document.getElementById('pm-cb-panel');
 	if (panel && document.activeElement && panel.contains(document.activeElement)) {
 		PmCb.touchPanelActivity(true);
@@ -368,6 +403,7 @@ PmCb.ensurePanelDom = function () {
 			<div>
 				<button class="pmcb-icon-btn" id="pmcb-btn-sound" title="Zvuky zap/vyp">🔊</button>
 				<button class="pmcb-icon-btn" id="pmcb-btn-min" title="Minimalizovat / Rozbalit">—</button>
+				<button class="pmcb-icon-btn" id="pmcb-btn-hide" title="Úplně skrýt panel ve hře (zobrazit zpět: Alt+S nebo z Dispečera)">✕</button>
 			</div>
 		</div>
 		<div class="pmcb-body" id="pmcb-body"></div>`;
@@ -417,12 +453,15 @@ PmCb.ensurePanelDom = function () {
 	document.getElementById('pmcb-btn-min').onclick = () => {
 		PmCb.setPanelMinimized(!PmCb.settings.panelMinimized, true);
 	};
+	document.getElementById('pmcb-btn-hide').onclick = () => {
+		PmCb.setPanelHidden(true, true);
+	};
 	return panel;
 };
 
 PmCb.updatePanelVisibility = function () {
 	const panel = PmCb.ensurePanelDom();
-	const show = (PmCb.state.activeMap === 'gg');
+	const show = PmCb.shouldShowBrowserPanel();
 	panel.style.display = show ? 'block' : 'none';
 	if (show && !PmCb.settings.panelMinimized) PmCb.touchPanelActivity(false);
 };
@@ -453,6 +492,10 @@ PmCb.getSeasonBadgeProps = function () {
 PmCb.renderPanel = function (forceRebuild) {
 	if (PmCb.state.activeMap !== 'gg') return;
 	const panel = PmCb.ensurePanelDom();
+	if (!PmCb.shouldShowBrowserPanel()) {
+		panel.style.display = 'none';
+		return;
+	}
 	panel.style.display = 'block';
 
 	const dot = document.getElementById('pmcb-dot');

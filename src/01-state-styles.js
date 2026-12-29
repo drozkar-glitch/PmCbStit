@@ -46,9 +46,11 @@ PmCb.getWorldDefaults = function () {
 		},
 		ignoreLimits: false,
 		fightUnmarked: true,
+		autoBuildCamps: false,
 		maxConsecutiveLosses: 3,
 		respectIgnore: true,
 		soundEnabled: true,
+		panelHidden: true,
 		panelMinimized: false,
 		panelPos: { top: 68, left: 16 }
 	};
@@ -96,8 +98,10 @@ PmCb.loadSettings = function () {
 			waterfall_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.waterfall_archipelago)
 		};
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
+		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
 		merged.fightUnmarked = ('fightUnmarked' in (parsed || {})) ? Boolean(parsed.fightUnmarked) : true;
 		merged.respectIgnore = ('respectIgnore' in (parsed || {})) ? Boolean(parsed.respectIgnore) : true;
+		merged.panelHidden = ('panelHidden' in (parsed || {})) ? Boolean(parsed.panelHidden) : true;
 		merged.maxConsecutiveLosses = Number.isFinite(Number(merged.maxConsecutiveLosses))
 			? Math.max(1, Math.min(15, Math.round(Number(merged.maxConsecutiveLosses))))
 			: 3;
