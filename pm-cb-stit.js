@@ -815,6 +815,7 @@ PmCb.injectStyles = function () {
 	document.head.appendChild(style);
 };
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.MAP_LABELS = {
@@ -1293,6 +1294,7 @@ PmCb.resolveSectorScreenTarget = function (mapId, provId) {
 		candidates
 	};
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -2845,6 +2847,7 @@ PmCb.attachProxyHooks = function () {
 	return true;
 };
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.UNLOCK_EARLY_MS = 220;
@@ -3764,6 +3767,7 @@ PmCb.evaluateAutopilot = function () {
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.PANEL_AUTO_MIN_MS = 5000;
@@ -4648,6 +4652,7 @@ if (document.readyState === 'loading') {
 	PmCb.boot();
 }
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.BRIDGE_PORT = 17580;
@@ -5065,5 +5070,4 @@ PmCb.bootLocalBridge = function () {
 };
 
 PmCb.bootLocalBridge();
-
 })();
