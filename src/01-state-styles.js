@@ -46,7 +46,10 @@ PmCb.getWorldDefaults = function () {
 		},
 		ignoreLimits: false,
 		fightUnmarked: true,
+		guardCenterRings: false,
 		autoBuildCamps: false,
+		campBuildMode: 'classic',
+		campMinTreasury: 80000,
 		maxConsecutiveLosses: 3,
 		respectIgnore: true,
 		soundEnabled: true,
@@ -98,7 +101,13 @@ PmCb.loadSettings = function () {
 			waterfall_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.waterfall_archipelago)
 		};
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
+		merged.guardCenterRings = Boolean(merged.guardCenterRings);
 		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
+		const rawCMode = String(merged.campBuildMode || 'classic').trim().toLowerCase();
+		merged.campBuildMode = (rawCMode === 'vp' || rawCMode === 'goods') ? rawCMode : 'classic';
+		merged.campMinTreasury = Number.isFinite(Number(merged.campMinTreasury))
+			? Math.max(0, Math.min(10000000, Math.round(Number(merged.campMinTreasury))))
+			: 80000;
 		merged.fightUnmarked = ('fightUnmarked' in (parsed || {})) ? Boolean(parsed.fightUnmarked) : true;
 		merged.respectIgnore = ('respectIgnore' in (parsed || {})) ? Boolean(parsed.respectIgnore) : true;
 		merged.panelHidden = ('panelHidden' in (parsed || {})) ? Boolean(parsed.panelHidden) : true;
@@ -283,6 +292,10 @@ PmCb.state = {
 	userArmSeq: 0,
 	foughtPidsRecent: {},
 	pendingCampPids: {},
+	clanTreasury: {},
+	clanTreasuryAt: 0,
+	ownHqVpPct: null,
+	sectorCatalogs: {},
 	activeMap: 'main',
 	mapId: null,
 	ownParticipantId: null,

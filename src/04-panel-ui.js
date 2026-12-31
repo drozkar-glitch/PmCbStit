@@ -539,7 +539,11 @@ PmCb.renderPanel = function (forceRebuild) {
 	const targets = PmCb.getWatchedTargets().slice(0, 6);
 	const unl = PmCb.settings.ignoreLimits;
 	const allOpen = PmCb.settings.fightUnmarked;
+	const guardCenter = Boolean(PmCb.settings.guardCenterRings);
 	const autoCamps = Boolean(PmCb.settings.autoBuildCamps);
+	const campMode = (typeof PmCb.normalizeCampBuildMode === 'function')
+		? PmCb.normalizeCampBuildMode(PmCb.settings.campBuildMode)
+		: 'classic';
 	const seasonInfo = PmCb.state.seasonTiming || ((typeof PmCb.getSeasonTimingInfo === 'function') ? PmCb.getSeasonTimingInfo() : null);
 	const inLast12h = Boolean(PmCb.state.campCutoffActive || (seasonInfo && seasonInfo.inLast12h));
 	const sb = PmCb.getSeasonBadgeProps();
@@ -553,9 +557,9 @@ PmCb.renderPanel = function (forceRebuild) {
 		m: mapId, hm: effHoldMapId, hIds: heldIds, hM: holdMarginVal,
 		c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, ac: autoCamps, l12: inLast12h, hasSb: Boolean(sb.text),
+		unl: unl, ao: allOpen, gc: guardCenter, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
 		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
-		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
+		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
 	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
@@ -641,12 +645,12 @@ PmCb.renderPanel = function (forceRebuild) {
 			const pCls = unl ? 'inf' : (t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err'));
 			const timeOrProg = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
 			const icon = t.isFocus ? '🎯' : '⚔️';
-			const holdBadge = t.isHeld ? (t.atHoldCap ? ' ✋' : ' ✋') : '';
+			const holdBadge = t.isManualHeld ? ' ✋' : (t.isCenterHeld ? ' 🛡️' : '');
 			const rowCls = `pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}${t.isHeld ? ' held' : ''}`;
-			const holdBtnCls = `pmcb-icon-btn pmcb-hold-btn${t.isHeld ? ' held-on' : ''}`;
-			const holdBtnTitle = t.isHeld
-				? `Zrušit držení před koncem u ${t.short}`
-				: `Držet ${t.short} před zavřením v každé točce tohoto CB`;
+			const holdBtnCls = `pmcb-icon-btn pmcb-hold-btn${t.isManualHeld ? ' held-on' : ''}`;
+			const holdBtnTitle = t.isManualHeld
+				? `Zrušit trvalé držení před koncem u ${t.short}`
+				: `Trvale držet ${t.short} před zavřením v každé točce tohoto CB`;
 			return `
 				<div class="${rowCls}">
 					<span><b>${icon} ${t.short}${holdBadge}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
@@ -684,9 +688,15 @@ PmCb.renderPanel = function (forceRebuild) {
 		: '';
 
 	const campStyle = autoCamps ? 'border-color:#f59e0b;color:#fde68a;background:rgba(217,119,6,0.22);' : '';
+	const campModeShort = campMode === 'vp'
+		? 'MAX BODY (až 3)'
+		: (campMode === 'goods' ? 'ŠETŘIT SURKY (max 2)' : '2× POLNÍ TÁBOR');
 	const campBtnText = autoCamps
-		? (inLast12h ? '🏰 Oblehy: POLNÍ TÁBOR ZAP (vynuceno < 12h)' : '🏰 Oblehy: POLNÍ TÁBOR ZAP (max 2 pole)')
+		? (inLast12h ? `🏰 Oblehy: ${campModeShort} (< 12h)` : `🏰 Oblehy ZAP: ${campModeShort}`)
 		: (inLast12h ? '🏰 Oblehy: VYPNUTO (konec CB < 12h)' : '🏰 Oblehy: VYPNUTO (nestaví budovy)');
+	const campModeBtnLabel = (typeof PmCb.getCampBuildModeLabel === 'function')
+		? PmCb.getCampBuildModeLabel(campMode)
+		: '🏰 Klasika (2× Polní tábor)';
 	const seasonBadgeHtml = sb.text
 		? `<span class="${sb.cls}" id="pmcb-season-badge" title="Zbývající čas do konce aktuálního 11denního kola CB (12h před koncem se oblehy samy vypnou)" style="margin-right:4px;">${sb.text}</span>`
 		: '';
@@ -708,11 +718,17 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-mode${allOpen ? ' active' : ''}" id="pmcb-btn-mode" title="Přepíná mezi bojem na všech otevřených sektorech (terč 🎯 má vždy přednost) a čekáním pouze na terče 🎯">
 			${allOpen ? '🗺️ Cíl: VŠECHNY OTEVŘENÉ (🎯 má přednost)' : '🎯 Cíl: JEN TERČE (+ ručně otevřený Útok)'}
 		</button>
+		<button class="pmcb-btn pmcb-btn-mode${guardCenter ? ' active' : ''}" id="pmcb-btn-guard-center" title="V oblastech 1 a 2 (užší střed) nezavře sektor, pokud už je celé jeho okolí naše — jakmile soupeř zabere sousední sektor, okamžitě tento sektor doklepne a zavře">
+			${guardCenter ? '🛡️ Střed 1–2: HLÍDAT (zavře po útoku soupeře vedle)' : '🛡️ Střed 1–2: NEHLÍDAT (zavírá normálně)'}
+		</button>
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
 		</button>
-		<button class="pmcb-btn pmcb-btn-mode${autoCamps ? ' active' : ''}" id="pmcb-btn-camps" style="${campStyle}" title="Ve volném čase i po dosažení limitu oslabení dostaví Polní tábor (-40 %) max. do 2 polí bez diamantů; 12h před koncem CB se automaticky vypne">
+		<button class="pmcb-btn pmcb-btn-mode${autoCamps ? ' active' : ''}" id="pmcb-btn-camps" style="${campStyle}" title="Automatická stavba oblehů po bojích (pokladna musí mít >= 80 000 u každé surky; 12h před koncem CB se automaticky vypne)">
 			${campBtnText}
+		</button>
+		<button class="pmcb-btn pmcb-btn-sec" id="pmcb-btn-camp-mode" title="Přepnout režim výběru budov oblehů (u všech platí stop pod 80 000 surek v pokladně a vypnutí 12 h před koncem CB)">
+			⚙️ Režim oblehů: ${campModeBtnLabel}
 		</button>
 		<div class="pmcb-card">
 			<div class="pmcb-row${dimCls}"><span>Max. postih sektoru (%):</span><input type="number" class="pmcb-input" id="pmcb-in-pen" min="0" max="100" step="5" value="${PmCb.settings.maxPenalty}"></div>
@@ -770,8 +786,22 @@ PmCb.renderPanel = function (forceRebuild) {
 	document.getElementById('pmcb-btn-cal-copy').onclick = () => { PmCb.touchPanelActivity(false); PmCb.handleCopyCalib(); };
 	document.getElementById('pmcb-btn-cal-paste').onclick = () => { PmCb.touchPanelActivity(false); PmCb.handlePasteCalib(); };
 	document.getElementById('pmcb-btn-mode').onclick = () => { PmCb.touchPanelActivity(false); PmCb.toggleFightUnmarked(); };
+	const guardCenterBtn = document.getElementById('pmcb-btn-guard-center');
+	if (guardCenterBtn) {
+		guardCenterBtn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.toggleGuardCenterRings === 'function') PmCb.toggleGuardCenterRings();
+		};
+	}
 	document.getElementById('pmcb-btn-unl').onclick = () => { PmCb.touchPanelActivity(false); PmCb.toggleIgnoreLimits(); };
 	document.getElementById('pmcb-btn-camps').onclick = () => { PmCb.touchPanelActivity(false); PmCb.toggleAutoBuildCamps(); };
+	const campModeBtn = document.getElementById('pmcb-btn-camp-mode');
+	if (campModeBtn) {
+		campModeBtn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.cycleCampBuildMode === 'function') PmCb.cycleCampBuildMode();
+		};
+	}
 
 	document.getElementById('pmcb-in-pen').onchange = (e) => {
 		PmCb.settings.maxPenalty = Math.max(0, Math.min(100, Number(e.target.value) || 20));

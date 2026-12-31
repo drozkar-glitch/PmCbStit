@@ -98,8 +98,14 @@ PmCb.buildDispecerPayload = function () {
 			: ((typeof PmCb.formatCountdown === 'function') ? PmCb.formatCountdown(t.remainingSec) : `${Math.ceil(t.remainingSec)}s`)
 	}));
 
-	const cPid = (st.lastCampBuildPid !== undefined && st.lastCampBuildPid !== null) ? st.lastCampBuildPid : null;
+	const cPid = (st.activeBuildTargetId !== undefined && st.activeBuildTargetId !== null)
+		? st.activeBuildTargetId
+		: ((st.lastCampBuildPid !== undefined && st.lastCampBuildPid !== null) ? st.lastCampBuildPid : null);
 	const cProv = (cPid !== null && st.provinces) ? st.provinces[cPid] : null;
+	const slotCap = (typeof PmCb.getMaxCampSlots === 'function') ? PmCb.getMaxCampSlots() : (PmCb.CAMP_MAX_SLOTS || 2);
+	const campPlan = (cPid !== null && typeof PmCb.computeCampPlanForProvince === 'function')
+		? PmCb.computeCampPlanForProvince(cPid)
+		: null;
 
 	return {
 		cmd,
@@ -141,8 +147,12 @@ PmCb.buildDispecerPayload = function () {
 			: [],
 		maxConsecutiveLosses: cfg.maxConsecutiveLosses,
 		fightUnmarked: Boolean(cfg.fightUnmarked),
+		guardCenterRings: Boolean(cfg.guardCenterRings),
 		ignoreLimits: Boolean(cfg.ignoreLimits),
 		autoBuildCamps: Boolean(cfg.autoBuildCamps),
+		campBuildMode: (typeof PmCb.normalizeCampBuildMode === 'function') ? PmCb.normalizeCampBuildMode(cfg.campBuildMode) : 'classic',
+		campMinTreasury: (typeof PmCb.getMinTreasuryThreshold === 'function') ? PmCb.getMinTreasuryThreshold() : 80000,
+		hqVpPct: (typeof PmCb.getEffectiveHqVpPct === 'function') ? PmCb.getEffectiveHqVpPct() : 0,
 		panelHidden: Boolean(cfg.panelHidden),
 		campCutoffActive: Boolean(st.campCutoffActive),
 		seasonRemainingTxt,
@@ -157,9 +167,10 @@ PmCb.buildDispecerPayload = function () {
 		nextUnlockEpochSec,
 		campPid: cProv ? cPid : -1,
 		campUsed: cProv ? (Number(cProv.usedBuildingSlots) || 0) : 0,
-		campWant: cProv ? Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(cProv.totalBuildingSlots) || 0) : 0,
+		campWant: cProv ? Math.min(slotCap, Number(cProv.totalBuildingSlots) || 0) : 0,
 		campUsedSrc: cProv ? String(cProv._slotsSrc || 'odhad') : '',
 		campShort: cProv ? String(cProv.short || '') : '',
+		campPlan,
 		targets: topTargets
 	};
 };
@@ -279,6 +290,10 @@ PmCb.applyDispecerPatch = function (patch) {
 		if (typeof PmCb.toggleFightUnmarked === 'function') PmCb.toggleFightUnmarked();
 		else { PmCb.settings.fightUnmarked = patch.fightUnmarked; dirty = true; }
 	}
+	if (typeof patch.guardCenterRings === 'boolean' && patch.guardCenterRings !== Boolean(PmCb.settings.guardCenterRings)) {
+		if (typeof PmCb.toggleGuardCenterRings === 'function') PmCb.toggleGuardCenterRings(patch.guardCenterRings);
+		else { PmCb.settings.guardCenterRings = patch.guardCenterRings; dirty = true; }
+	}
 	if (typeof patch.ignoreLimits === 'boolean' && patch.ignoreLimits !== Boolean(PmCb.settings.ignoreLimits)) {
 		if (typeof PmCb.toggleIgnoreLimits === 'function') PmCb.toggleIgnoreLimits();
 		else { PmCb.settings.ignoreLimits = patch.ignoreLimits; dirty = true; }
@@ -286,6 +301,23 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (typeof patch.autoBuildCamps === 'boolean' && patch.autoBuildCamps !== Boolean(PmCb.settings.autoBuildCamps)) {
 		if (typeof PmCb.toggleAutoBuildCamps === 'function') PmCb.toggleAutoBuildCamps();
 		else { PmCb.settings.autoBuildCamps = patch.autoBuildCamps; dirty = true; }
+	}
+	if (typeof patch.campBuildMode === 'string' && patch.campBuildMode.trim()) {
+		const nextMode = (typeof PmCb.normalizeCampBuildMode === 'function')
+			? PmCb.normalizeCampBuildMode(patch.campBuildMode)
+			: 'classic';
+		if (nextMode !== PmCb.settings.campBuildMode) {
+			if (typeof PmCb.setCampBuildMode === 'function') PmCb.setCampBuildMode(nextMode, false);
+			else PmCb.settings.campBuildMode = nextMode;
+			dirty = true;
+		}
+	}
+	if (typeof patch.campMinTreasury === 'number' && Number.isFinite(patch.campMinTreasury)) {
+		const cleanMin = Math.max(0, Math.min(10000000, Math.round(patch.campMinTreasury)));
+		if (cleanMin !== PmCb.settings.campMinTreasury) {
+			PmCb.settings.campMinTreasury = cleanMin;
+			dirty = true;
+		}
 	}
 	if (typeof patch.panelHidden === 'boolean' && patch.panelHidden !== Boolean(PmCb.settings.panelHidden)) {
 		if (typeof PmCb.setPanelHidden === 'function') PmCb.setPanelHidden(patch.panelHidden, true);

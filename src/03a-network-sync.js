@@ -416,10 +416,11 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		}
 	}
 
+	const slotCap = (typeof PmCb.getMaxCampSlots === 'function') ? PmCb.getMaxCampSlots() : (PmCb.CAMP_MAX_SLOTS || 2);
 	if (ownerChanged) {
 		if (PmCb.state.ownParticipantId !== null && ownerId === PmCb.state.ownParticipantId) {
 			if (PmCb.wasRecentlyFoughtProvince(pid)) {
-				const wantNew = Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(totalBuildingSlots) || 0);
+				const wantNew = Math.min(slotCap, Number(totalBuildingSlots) || 0);
 				if (!Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot) && wantNew > 0 && usedBuildingSlots < wantNew) {
 					if (!PmCb.state.pendingCampPids) PmCb.state.pendingCampPids = {};
 					if (!PmCb.state.pendingCampPids[pid]) PmCb.state.pendingCampPids[pid] = Date.now();
@@ -429,11 +430,18 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		} else {
 			PmCb.clearPendingCamp(pid, false);
 		}
-	} else if (totalBuildingSlots <= 0 || (slotsSrc === 'server' && usedBuildingSlots >= Math.min(PmCb.CAMP_MAX_SLOTS || 2, totalBuildingSlots))) {
+	} else if (totalBuildingSlots <= 0 || (slotsSrc === 'server' && usedBuildingSlots >= Math.min(slotCap, totalBuildingSlots))) {
 		PmCb.clearPendingCamp(pid, false);
 	}
 
 	const keepAwaitingConquestDto = wasAwaitingPostConquest && !isFullDto && !hasExplicitSlotsInDto && !ownerChanged;
+	const victoryPoints = (typeof raw.victoryPoints === 'number') ? raw.victoryPoints : (Number(prev.victoryPoints) || 0);
+	const victoryPointsBonus = (typeof raw.victoryPointsBonus === 'number')
+		? raw.victoryPointsBonus
+		: (isFullDto ? 0 : (Number(prev.victoryPointsBonus) || 0));
+	const placedBuildings = Array.isArray(raw.placedBuildings)
+		? raw.placedBuildings
+		: ((isFullDto && usedBuildingSlots === 0) ? [] : (prev.placedBuildings || null));
 
 	return {
 		id: pid,
@@ -443,6 +451,9 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		lockedUntil,
 		gainAttritionChance,
 		conquestProgress,
+		victoryPoints,
+		victoryPointsBonus,
+		placedBuildings,
 		isSpawnSpot: Boolean(raw.isSpawnSpot ?? prev.isSpawnSpot),
 		totalBuildingSlots,
 		usedBuildingSlots,
@@ -520,6 +531,9 @@ PmCb.extractBuildingRpcProvinceId = function (data, postData, isWs) {
 	if (!isWs && PmCb.state.activeBuildTargetId !== null && PmCb.state.activeBuildTargetId !== undefined) {
 		return Number(PmCb.state.activeBuildTargetId);
 	}
+	if (!isWs && rd && typeof rd === 'object' && Array.isArray(rd.availableBuildings)) {
+		return 0;
+	}
 	return null;
 };
 
@@ -536,6 +550,13 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 		}
 		return;
 	}
+
+	if (pid !== null && rd && typeof rd === 'object' && !Array.isArray(rd) && Array.isArray(rd.availableBuildings)) {
+		if (typeof PmCb.ingestSectorBuildingsCatalog === 'function') {
+			PmCb.ingestSectorBuildingsCatalog(pid, rd);
+		}
+	}
+	const slotCap = (typeof PmCb.getMaxCampSlots === 'function') ? PmCb.getMaxCampSlots() : (PmCb.CAMP_MAX_SLOTS || 2);
 
 	const prov = (pid !== null) ? PmCb.state.provinces[pid] : null;
 	if (prov) {
@@ -618,10 +639,21 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 					syncEvt.delta -= 1;
 					if (syncEvt.delta <= 0) syncEvt.consumed = true;
 				} else if (!hasExplicitSlots) {
-					const maxCap = Math.max(PmCb.CAMP_MAX_SLOTS || 2, Number(prov.totalBuildingSlots) || 2);
+					const maxCap = Math.max(slotCap, Number(prov.totalBuildingSlots) || 2);
 					prov.usedBuildingSlots = Math.min(maxCap, (Number(prov.usedBuildingSlots) || 0) + 1);
 					prov._pendingBuildGain = (Number(prov._pendingBuildGain) || 0) + 1;
 					prov._slotsSrc = 'odhad';
+				}
+				if (!isWs && typeof PmCb.onCampBuildingPlaced === 'function') {
+					let placedBid = '';
+					if (data && Array.isArray(data.requestData) && typeof data.requestData[1] === 'string') {
+						placedBid = data.requestData[1];
+					} else if (postData) {
+						const rqList = Array.isArray(postData) ? postData : [postData];
+						const rqMatch = rqList.find((r) => r && Array.isArray(r.requestData) && typeof r.requestData[1] === 'string');
+						if (rqMatch) placedBid = rqMatch.requestData[1];
+					}
+					PmCb.onCampBuildingPlaced(pid, placedBid, rd);
 				}
 				PmCb.state.sessionCampsBuilt = (PmCb.state.sessionCampsBuilt || 0) + 1;
 				if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
@@ -634,7 +666,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 				};
 			}
 
-			const want = Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(prov.totalBuildingSlots) || 0);
+			const want = Math.min(slotCap, Number(prov.totalBuildingSlots) || 0);
 			if (want > 0 && prov.usedBuildingSlots >= want && prov._slotsSrc === 'server') {
 				PmCb.markBuildChecked(pid, 300000);
 				if (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid && typeof PmCb.finishActiveBuild === 'function') {
@@ -676,7 +708,7 @@ PmCb.handleBuildingServiceEvent = function (data, postData, isWs) {
 			}
 			if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
 		} else if (hasExplicitSlots) {
-			const want = Math.min(PmCb.CAMP_MAX_SLOTS || 2, Number(prov.totalBuildingSlots) || 0);
+			const want = Math.min(slotCap, Number(prov.totalBuildingSlots) || 0);
 			if (want > 0 && prov.usedBuildingSlots >= want) {
 				PmCb.markBuildChecked(pid, 300000);
 				if (PmCb.state.phase === 'BUILD' && PmCb.state.activeBuildTargetId === pid && typeof PmCb.finishActiveBuild === 'function') {
@@ -849,6 +881,7 @@ PmCb.ingestBattleground = function (bg) {
 	}
 
 	if (PmCb.state.phase !== 'STOPPED' && !PmCb.state.userPaused) PmCb.state.armed = true;
+	if (typeof PmCb.updateHqVpPctFromProvinces === 'function') PmCb.updateHqVpPctFromProvinces();
 	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
@@ -1045,6 +1078,7 @@ PmCb.ingestProvincesArray = function (arr) {
 			else delete PmCb.state.signals[pid];
 		}
 	}
+	if (typeof PmCb.updateHqVpPctFromProvinces === 'function') PmCb.updateHqVpPctFromProvinces();
 	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
@@ -1421,6 +1455,12 @@ PmCb.attachProxyHooks = function () {
 	});
 	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundBuildingService', (data) => {
 		PmCb.handleBuildingServiceEvent(data, null, true);
+	});
+
+	fh.proxy.addHandler('ClanService', 'all', (data) => {
+		if (data && data.responseData && typeof PmCb.ingestClanTreasuryDto === 'function') {
+			PmCb.ingestClanTreasuryDto(data.responseData, data.requestMethod);
+		}
 	});
 
 	const onWsSignal = (data) => {

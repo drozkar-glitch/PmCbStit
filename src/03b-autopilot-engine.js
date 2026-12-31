@@ -13,14 +13,45 @@ PmCb.FIGHT_IDLE_RESET_MS = 9500;
 PmCb.FIGHT_PRE_FIRST_BATTLE_MS = 25000;
 
 PmCb.CAMP_MAX_SLOTS = 2;
+PmCb.CENTER_GUARD_ENEMY_CLOSE_GAP = 15;
 PmCb.BUILD_MIN_IDLE_SEC = 18.0;
 PmCb.BUILD_ABORT_SEC = 14.0;
 PmCb.BUILD_WINDOW_MS = 12500;
+PmCb.BUILD_WINDOW_3_MS = 16800;
+
+PmCb.setCampBuildMode = function (nextMode, saveAndSync) {
+	const clean = (typeof PmCb.normalizeCampBuildMode === 'function')
+		? PmCb.normalizeCampBuildMode(nextMode)
+		: 'classic';
+	const changed = PmCb.settings.campBuildMode !== clean;
+	PmCb.settings.campBuildMode = clean;
+	if (changed) {
+		PmCb.state.buildCheckedUntil = {};
+	}
+	if (saveAndSync !== false) {
+		PmCb.saveSettings();
+		PmCb.evaluateAutopilot();
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+		if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	}
+	return clean;
+};
+
+PmCb.cycleCampBuildMode = function () {
+	const order = ['classic', 'vp', 'goods'];
+	const cur = (typeof PmCb.normalizeCampBuildMode === 'function')
+		? PmCb.normalizeCampBuildMode(PmCb.settings.campBuildMode)
+		: 'classic';
+	const next = order[(order.indexOf(cur) + 1) % order.length];
+	PmCb.playTone('calib');
+	return PmCb.setCampBuildMode(next, true);
+};
 
 PmCb.enqueuePostBattleCamp = function (provId) {
 	if (provId === null || provId === undefined) return;
 	const pid = Number(provId);
 	if (!Number.isFinite(pid) || pid < 0) return;
+	const slotCap = (typeof PmCb.getMaxCampSlots === 'function') ? PmCb.getMaxCampSlots() : PmCb.CAMP_MAX_SLOTS;
 	const prov = PmCb.state.provinces && PmCb.state.provinces[pid];
 	if (prov) {
 		if (prov.isSpawnSpot) {
@@ -33,7 +64,7 @@ PmCb.enqueuePostBattleCamp = function (provId) {
 			return;
 		}
 		if (PmCb.state.ownParticipantId !== null && prov.ownerId === PmCb.state.ownParticipantId) {
-			const want = Math.min(PmCb.CAMP_MAX_SLOTS, total);
+			const want = Math.min(slotCap, total);
 			const used = Number(prov.usedBuildingSlots) || 0;
 			if (want <= 0 || used >= want) {
 				if (typeof PmCb.clearPendingCamp === 'function') PmCb.clearPendingCamp(pid, true);
@@ -119,15 +150,63 @@ PmCb.getOwnProgress = function (prov) {
 	return { progress: ownProg, maxProgress: maxProg };
 };
 
+PmCb.isCenterRing12Sector = function (provId, mapId) {
+	const mId = mapId || PmCb.state.mapId;
+	const meta = PmCb.getSectorMeta(mId, provId);
+	if (!meta || typeof meta.short !== 'string' || meta.short.length < 2) return false;
+	const ringCh = meta.short.charAt(1);
+	return ringCh === '1' || ringCh === '2';
+};
+
+PmCb.isCenterGuardHoldingNow = function (provId, mapId) {
+	if (!PmCb.settings.guardCenterRings) return false;
+	const ownId = PmCb.state.ownParticipantId;
+	if (ownId === null || ownId === undefined) return false;
+	const mId = mapId || PmCb.state.mapId;
+	if (!PmCb.isCenterRing12Sector(provId, mId)) return false;
+	const pid = Number(provId ?? 0) || 0;
+	const prov = PmCb.state.provinces && PmCb.state.provinces[pid];
+	if (!prov || prov.isSpawnSpot || prov.ownerId === ownId) return false;
+	const meta = PmCb.getSectorMeta(mId, pid);
+	if (!meta || !Array.isArray(meta.connections) || meta.connections.length === 0) return false;
+
+	for (const nid of meta.connections) {
+		const nProv = PmCb.state.provinces[nid];
+		if (!nProv || nProv.ownerId !== ownId) {
+			return false;
+		}
+	}
+
+	const list = prov.conquestProgress || [];
+	let maxProg = 0;
+	let maxEnemyProg = 0;
+	for (const entry of list) {
+		if (!entry) continue;
+		if ((entry.maxProgress || 0) > maxProg) maxProg = entry.maxProgress;
+		if (entry.participantId !== ownId && (entry.progress || 0) > maxEnemyProg) {
+			maxEnemyProg = entry.progress || 0;
+		}
+	}
+	if (maxProg > 0 && maxEnemyProg > 0 && (maxProg - maxEnemyProg) <= (PmCb.CENTER_GUARD_ENEMY_CLOSE_GAP || 15)) {
+		return false;
+	}
+	return true;
+};
+
 PmCb.getEffectiveStopMargin = function (provId, mapId) {
 	const baseMargin = Math.max(0, Number(PmCb.settings.stopMargin) || 0);
 	const mId = mapId || PmCb.state.mapId;
-	const isHeld = typeof PmCb.isSectorHeld === 'function' && PmCb.isSectorHeld(provId, mId);
+	const isManualHeld = typeof PmCb.isSectorHeld === 'function' && PmCb.isSectorHeld(provId, mId);
+	const isCenterHeld = typeof PmCb.isCenterGuardHoldingNow === 'function' && PmCb.isCenterGuardHoldingNow(provId, mId);
+	const isHeld = isManualHeld || isCenterHeld;
 	const holdMargin = isHeld ? Math.max(1, Number(PmCb.settings.holdStopMargin) || 5) : 0;
 	return {
 		isHeld,
+		isManualHeld,
+		isCenterHeld,
 		holdMargin,
 		effMargin: Math.max(baseMargin, holdMargin),
+		isCenterReason: !isManualHeld && isCenterHeld && holdMargin >= baseMargin && holdMargin > 0,
 		isHoldReason: isHeld && holdMargin >= baseMargin && holdMargin > 0
 	};
 };
@@ -168,8 +247,18 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 	const prog = PmCb.getOwnProgress(prov);
 	const hm = PmCb.getEffectiveStopMargin(pid, PmCb.state.mapId);
 	if (hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin)) {
-		const tag = hm.isHoldReason ? 'DRZIM' : 'REZERVA';
-		return { ok: false, code: `${tag}_${prog.progress}_${prog.maxProgress}`, unlocked: true, isHeld: hm.isHeld, atHoldCap: true, prov, prog };
+		const tag = hm.isCenterReason ? 'HLIDAM_STRED' : (hm.isHoldReason ? 'DRZIM' : 'REZERVA');
+		return {
+			ok: false,
+			code: `${tag}_${prog.progress}_${prog.maxProgress}`,
+			unlocked: true,
+			isHeld: hm.isHeld,
+			isManualHeld: hm.isManualHeld,
+			isCenterHeld: hm.isCenterHeld,
+			atHoldCap: true,
+			prov,
+			prog
+		};
 	}
 
 	const now = nowSec || PmCb.nowSecForAutopilot();
@@ -225,6 +314,8 @@ PmCb.getWatchedTargets = function () {
 			signal: sig,
 			isFocus: sig === 'focus',
 			isHeld: hm.isHeld,
+			isManualHeld: hm.isManualHeld,
+			isCenterHeld: hm.isCenterHeld,
 			atHoldCap: atHoldCap,
 			adjacent: adj,
 			penalty: prov.gainAttritionChance,
@@ -278,8 +369,9 @@ PmCb.getCampBuildCandidates = function (nowMs) {
 			if ((tNow - queuedAt) > 8000) delete pending[rawPid];
 			continue;
 		}
+		const slotCap = (typeof PmCb.getMaxCampSlots === 'function') ? PmCb.getMaxCampSlots() : PmCb.CAMP_MAX_SLOTS;
 		const totalSlots = Number(prov.totalBuildingSlots) || 0;
-		const wantSlots = Math.min(PmCb.CAMP_MAX_SLOTS, totalSlots);
+		const wantSlots = Math.min(slotCap, totalSlots);
 		const usedSlots = Number(prov.usedBuildingSlots) || 0;
 		if (wantSlots <= 0 || (usedSlots >= wantSlots && prov._slotsSrc === 'server')) {
 			delete pending[rawPid];
@@ -499,6 +591,15 @@ PmCb.toggleFightUnmarked = function () {
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
 };
 
+PmCb.toggleGuardCenterRings = function (forceVal) {
+	PmCb.settings.guardCenterRings = (typeof forceVal === 'boolean') ? forceVal : !Boolean(PmCb.settings.guardCenterRings);
+	PmCb.saveSettings();
+	PmCb.playTone('calib');
+	PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+};
+
 PmCb.toggleArmed = function (forceState, fromBridgePatch) {
 	const next = (typeof forceState === 'boolean') ? forceState : !PmCb.state.armed;
 	PmCb.state.calibWizard.active = false;
@@ -560,7 +661,8 @@ PmCb.toggleArmed = function (forceState, fromBridgePatch) {
 PmCb.runBuildStepOrFinish = function (nowMs, prefixTxt) {
 	const bPid = PmCb.state.activeBuildTargetId;
 	const bProv = (bPid !== null && bPid !== undefined) ? PmCb.state.provinces[bPid] : null;
-	const bWant = Math.min(PmCb.CAMP_MAX_SLOTS, Number(bProv?.totalBuildingSlots) || 0);
+	const slotCap = (typeof PmCb.getMaxCampSlots === 'function') ? PmCb.getMaxCampSlots() : PmCb.CAMP_MAX_SLOTS;
+	const bWant = Math.min(slotCap, Number(bProv?.totalBuildingSlots) || 0);
 	const bUsed = Number(bProv?.usedBuildingSlots) || 0;
 	const bConfirmedFull = (bUsed >= bWant && bProv?._slotsSrc === 'server');
 	const bPos = bProv ? PmCb.resolveSectorScreenTarget(PmCb.state.mapId, bProv.id) : null;
@@ -570,13 +672,22 @@ PmCb.runBuildStepOrFinish = function (nowMs, prefixTxt) {
 		PmCb.finishActiveBuild('OBLEH_HOTOV');
 		return;
 	}
-	if ((nowMs - (PmCb.state.buildStartedAt || 0)) >= PmCb.BUILD_WINDOW_MS) {
+	const livePlan = (typeof PmCb.computeCampPlanForProvince === 'function') ? PmCb.computeCampPlanForProvince(bPid) : null;
+	if (livePlan && livePlan.ready && livePlan.blockedTreasury && (!Array.isArray(livePlan.rows) || livePlan.rows.length === 0)) {
+		PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
+		PmCb.state.statusText = `⚠️ ${bProv.short}: ${livePlan.reason || 'Pokladna < 80 000 surek — nestavím'}`;
+		PmCb.finishActiveBuild('POKLADNA_POD_80K');
+		return;
+	}
+	const winMs = (slotCap >= 3) ? (PmCb.BUILD_WINDOW_3_MS || 16800) : PmCb.BUILD_WINDOW_MS;
+	if ((nowMs - (PmCb.state.buildStartedAt || 0)) >= winMs) {
 		PmCb.markBuildChecked(bPid, PmCb.BUILD_RETRY_COOLDOWN_MS);
 		PmCb.finishActiveBuild('OBLEH_ZKONTROLOVAN');
 		return;
 	}
 	const needClicks = Math.max(1, bWant - bUsed);
-	PmCb.state.statusText = `${prefixTxt}Stavím Polní tábor: ${bProv.short} (${bUsed}/${bWant} → doraz ${bPos.stopCode})`;
+	const modeLbl = (typeof PmCb.getCampBuildModeLabel === 'function') ? PmCb.getCampBuildModeLabel() : 'Polní tábor';
+	PmCb.state.statusText = `${prefixTxt}Stavím obleh (${modeLbl}): ${bProv.short} (${bUsed}/${bWant} → doraz ${bPos.stopCode})`;
 	PmCb.setTitleCommand(`BUILD:${bProv.id}:${bPos.stopCode}:${bPos.screenX}:${bPos.screenY}:${needClicks}`);
 };
 
@@ -588,7 +699,8 @@ PmCb.startNextCampBuild = function (cand, nowMs, prefixTxt) {
 	PmCb.state.buildStartedAt = nowMs;
 	PmCb.state.lastAutoActionAt = nowMs;
 	PmCb.state.currentCameraStop = cand.pos.stopCode;
-	PmCb.state.statusText = `${prefixTxt}Stavím Polní tábor: ${cand.short} (${cand.usedSlots}/${cand.wantSlots} → doraz ${cand.pos.stopCode})`;
+	const modeLbl = (typeof PmCb.getCampBuildModeLabel === 'function') ? PmCb.getCampBuildModeLabel() : 'Polní tábor';
+	PmCb.state.statusText = `${prefixTxt}Stavím obleh (${modeLbl}): ${cand.short} (${cand.usedSlots}/${cand.wantSlots} → doraz ${cand.pos.stopCode})`;
 	PmCb.setTitleCommand(`BUILD:${cand.id}:${cand.pos.stopCode}:${cand.pos.screenX}:${cand.pos.screenY}:${cand.needClicks}`);
 };
 
@@ -770,7 +882,9 @@ PmCb.evaluateAutopilot = function () {
 				const p = check.prov;
 				const pr = check.prog;
 				const hmNow = PmCb.getEffectiveStopMargin(p.id, PmCb.state.mapId);
-				const holdNote = hmNow.isHeld ? ` [✋-${hmNow.holdMargin}]` : '';
+				const holdNote = (hmNow.isCenterHeld && !hmNow.isManualHeld)
+					? ` [🛡️-${hmNow.holdMargin}]`
+					: (hmNow.isHeld ? ` [✋-${hmNow.holdMargin}]` : '');
 				const progTxt = pr.maxProgress > 0 ? ` (${pr.progress}/${pr.maxProgress}${holdNote})` : holdNote;
 				const attLabel = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
 				const icon = (curSig === 'focus') ? '🎯' : '⚔️';
@@ -895,10 +1009,18 @@ PmCb.evaluateAutopilot = function () {
 		return;
 	}
 
-	const heldPaused = targets.find((t) => t.unlocked && t.adjacent && t.atHoldCap && String(t.reason || '').indexOf('DRZIM_') === 0);
+	const heldPaused = targets.find((t) =>
+		t.unlocked &&
+		t.adjacent &&
+		t.atHoldCap &&
+		(String(t.reason || '').indexOf('DRZIM_') === 0 || String(t.reason || '').indexOf('HLIDAM_STRED_') === 0)
+	);
 	if (heldPaused) {
-		PmCb.state.statusText = `✋ Držím před koncem: ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — čekám na další sektor`;
-		PmCb.setTitleCommand(`WAIT:DRZIM_${heldPaused.short}`);
+		const isCenterGuard = String(heldPaused.reason || '').indexOf('HLIDAM_STRED_') === 0;
+		PmCb.state.statusText = isCenterGuard
+			? `🛡️ Hlídám střed (1–2): ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — zavřu, jakmile soupeř vezme okolí`
+			: `✋ Držím před koncem: ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — čekám na další sektor`;
+		PmCb.setTitleCommand(`WAIT:${isCenterGuard ? 'HLIDAM' : 'DRZIM'}_${heldPaused.short}`);
 		return;
 	}
 
