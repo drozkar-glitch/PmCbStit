@@ -316,6 +316,7 @@ PmCb.state = {
 	playerRank: null,
 	ownPlayerId: null,
 	statsDayKey: '',
+	statsRoundKey: '',
 	statsSeasonEndSec: 0,
 	consecutiveLosses: 0,
 	currentCameraStop: null,
@@ -367,6 +368,46 @@ PmCb.dayKeyDiffDays = function (olderKey, newerKey) {
 	return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
 };
 
+PmCb.getCurrentRoundKey = function () {
+	try {
+		const nowSec = (typeof PmCb.getAccurateNowSec === 'function')
+			? PmCb.getAccurateNowSec()
+			: ((typeof PmCb.getGameNowSec === 'function') ? PmCb.getGameNowSec() : (Date.now() / 1000));
+		let y = 2026, m = 12, d = 31, hr = 12;
+		if (typeof PmCb.getPragueTimeParts === 'function') {
+			const p = PmCb.getPragueTimeParts(nowSec);
+			y = p.year; m = p.month; d = p.day; hr = p.hour;
+		} else {
+			if (!PmCb._roundPartsFmt) {
+				PmCb._roundPartsFmt = new Intl.DateTimeFormat('en-CA', {
+					timeZone: 'Europe/Prague',
+					year: 'numeric',
+					month: '2-digit',
+					day: '2-digit',
+					hour: '2-digit',
+					hourCycle: 'h23'
+				});
+			}
+			const parts = PmCb._roundPartsFmt.formatToParts(new Date(nowSec * 1000));
+			const map = {};
+			for (const pt of parts) map[pt.type] = pt.value;
+			y = Number(map.year) || 2026;
+			m = Number(map.month) || 12;
+			d = Number(map.day) || 31;
+			hr = Number(map.hour) || 0;
+		}
+		const curUtc = Date.UTC(y, m - 1, d);
+		const anchorUtc = Date.UTC(2026, 11, 3);
+		const diffDays = Math.round((curUtc - anchorUtc) / 86400000);
+		const cyc = ((diffDays % 14) + 14) % 14;
+		const backDays = (cyc === 0 && hr < 8) ? 14 : cyc;
+		const startDt = new Date(curUtc - backDays * 86400000);
+		return `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-${String(startDt.getUTCDate()).padStart(2, '0')}`;
+	} catch (_) {
+		return PmCb.getTodayDayKey();
+	}
+};
+
 PmCb.reconcileTodayFromSeasonFights = function () {
 	const st = PmCb.state;
 	const today = PmCb.getTodayDayKey();
@@ -410,20 +451,31 @@ PmCb.saveFightStats = function () {
 	try {
 		const st = PmCb.state;
 		const dayKey = PmCb.getTodayDayKey();
+		const roundKey = PmCb.getCurrentRoundKey();
+		if (st.statsRoundKey && st.statsRoundKey !== roundKey) {
+			st.seasonFights = null;
+			st.dayStartSeasonFights = null;
+			st.playerRank = null;
+			st.statsSeasonEndSec = 0;
+		}
+		st.statsRoundKey = roundKey;
 		if (st.statsDayKey && st.statsDayKey !== dayKey) {
 			st.statsDayKey = dayKey;
 			st.sessionFights = 0;
 			st.sessionLosses = 0;
 			st.sessionCampsBuilt = 0;
-			st.dayStartSeasonFights = (typeof st.seasonFights === 'number' && Number.isFinite(st.seasonFights) && st.seasonFights >= 0)
-				? Math.round(st.seasonFights)
-				: null;
+			st.dayStartSeasonFights = (dayKey === roundKey)
+				? 0
+				: ((typeof st.seasonFights === 'number' && Number.isFinite(st.seasonFights) && st.seasonFights >= 0)
+					? Math.round(st.seasonFights)
+					: null);
 		} else {
 			st.statsDayKey = dayKey;
 		}
 		PmCb.reconcileTodayFromSeasonFights();
 		localStorage.setItem(PmCb.FIGHT_STATS_KEY, JSON.stringify({
 			dayKey,
+			roundKey,
 			updatedByTab: PmCb.TAB_ID,
 			todayFights: Number(st.sessionFights) || 0,
 			todayLosses: Number(st.sessionLosses) || 0,
@@ -441,13 +493,22 @@ PmCb.saveFightStats = function () {
 PmCb.syncFightStatsFromStorage = function () {
 	try {
 		const today = PmCb.getTodayDayKey();
+		const curRoundKey = PmCb.getCurrentRoundKey();
+		PmCb.state.statsRoundKey = curRoundKey;
 		const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
 		if (!raw) return;
 		const parsed = JSON.parse(raw);
 		if (!parsed || typeof parsed !== 'object') return;
 		const nowSec = Date.now() / 1000;
 		const endSec = Number(parsed.seasonEndSec) || 0;
-		const seasonValid = (!endSec || endSec > (nowSec - 3600));
+		const hasSameRound = parsed.roundKey
+			? (parsed.roundKey === curRoundKey)
+			: Boolean(
+				parsed.dayKey &&
+				parsed.dayKey >= curRoundKey &&
+				!(today === curRoundKey && typeof parsed.seasonFights === 'number' && parsed.seasonFights > (Number(parsed.todayFights || 0) + 500))
+			);
+		const seasonValid = hasSameRound && (!endSec || endSec > (nowSec - 3600));
 
 		if (seasonValid && typeof parsed.seasonFights === 'number' && Number.isFinite(parsed.seasonFights) && parsed.seasonFights >= 0) {
 			PmCb.state.seasonFights = parsed.seasonFights;
@@ -455,6 +516,11 @@ PmCb.syncFightStatsFromStorage = function () {
 			if (typeof parsed.playerRank === 'number' && parsed.playerRank > 0) {
 				PmCb.state.playerRank = parsed.playerRank;
 			}
+		} else if (!hasSameRound) {
+			PmCb.state.seasonFights = null;
+			PmCb.state.dayStartSeasonFights = null;
+			PmCb.state.playerRank = null;
+			PmCb.state.statsSeasonEndSec = 0;
 		}
 		if (typeof parsed.ownPlayerId === 'number' && parsed.ownPlayerId > 0) {
 			PmCb.state.ownPlayerId = parsed.ownPlayerId;
@@ -476,7 +542,9 @@ PmCb.syncFightStatsFromStorage = function () {
 			PmCb.state.sessionFights = 0;
 			PmCb.state.sessionLosses = 0;
 			PmCb.state.sessionCampsBuilt = 0;
-			if (seasonValid && PmCb.dayKeyDiffDays(parsed.dayKey, today) === 1 && typeof parsed.seasonFights === 'number' && parsed.seasonFights >= 0) {
+			if (today === curRoundKey) {
+				PmCb.state.dayStartSeasonFights = 0;
+			} else if (seasonValid && PmCb.dayKeyDiffDays(parsed.dayKey, today) === 1 && typeof parsed.seasonFights === 'number' && parsed.seasonFights >= 0) {
 				PmCb.state.dayStartSeasonFights = Math.round(parsed.seasonFights);
 			} else {
 				PmCb.state.dayStartSeasonFights = null;
@@ -488,24 +556,14 @@ PmCb.syncFightStatsFromStorage = function () {
 
 PmCb.loadFightStats = function () {
 	const today = PmCb.getTodayDayKey();
+	const curRoundKey = PmCb.getCurrentRoundKey();
 	PmCb.state.statsDayKey = today;
+	PmCb.state.statsRoundKey = curRoundKey;
 	PmCb.syncFightStatsFromStorage();
 	try {
 		const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
 		const parsed = raw ? JSON.parse(raw) : null;
-		if (parsed && parsed.dayKey && parsed.dayKey !== today) {
-			const nowSec = Date.now() / 1000;
-			const endSec = Number(parsed.seasonEndSec) || 0;
-			const seasonValid = (!endSec || endSec > (nowSec - 3600));
-			PmCb.state.sessionFights = 0;
-			PmCb.state.sessionLosses = 0;
-			PmCb.state.sessionCampsBuilt = 0;
-			PmCb.state.dayStartSeasonFights = (
-				seasonValid &&
-				PmCb.dayKeyDiffDays(parsed.dayKey, today) === 1 &&
-				typeof parsed.seasonFights === 'number' &&
-				parsed.seasonFights >= 0
-			) ? Math.round(parsed.seasonFights) : null;
+		if (parsed && (!parsed.roundKey || parsed.roundKey !== curRoundKey || (parsed.dayKey && parsed.dayKey !== today))) {
 			PmCb.saveFightStats();
 		} else if (PmCb.reconcileTodayFromSeasonFights()) {
 			PmCb.saveFightStats();
@@ -515,18 +573,30 @@ PmCb.loadFightStats = function () {
 
 PmCb.rolloverDayIfNeeded = function () {
 	const today = PmCb.getTodayDayKey();
+	const curRoundKey = PmCb.getCurrentRoundKey();
+	if (PmCb.state.statsRoundKey && PmCb.state.statsRoundKey !== curRoundKey) {
+		PmCb.state.statsRoundKey = curRoundKey;
+		PmCb.state.seasonFights = null;
+		PmCb.state.dayStartSeasonFights = (today === curRoundKey) ? 0 : null;
+		PmCb.state.playerRank = null;
+		PmCb.state.statsSeasonEndSec = 0;
+		PmCb.saveFightStats();
+	}
+	if (!PmCb.state.statsRoundKey) PmCb.state.statsRoundKey = curRoundKey;
 	if (PmCb.state.statsDayKey && PmCb.state.statsDayKey !== today) {
 		PmCb.state.statsDayKey = today;
 		PmCb.state.sessionFights = 0;
 		PmCb.state.sessionLosses = 0;
 		PmCb.state.sessionCampsBuilt = 0;
-		PmCb.state.dayStartSeasonFights = (typeof PmCb.state.seasonFights === 'number' && Number.isFinite(PmCb.state.seasonFights) && PmCb.state.seasonFights >= 0)
-			? Math.round(PmCb.state.seasonFights)
-			: null;
+		PmCb.state.dayStartSeasonFights = (today === curRoundKey)
+			? 0
+			: ((typeof PmCb.state.seasonFights === 'number' && Number.isFinite(PmCb.state.seasonFights) && PmCb.state.seasonFights >= 0)
+				? Math.round(PmCb.state.seasonFights)
+				: null);
 		try {
 			const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
 			const parsed = raw ? JSON.parse(raw) : null;
-			if (parsed && parsed.dayKey === today) {
+			if (parsed && parsed.dayKey === today && (!parsed.roundKey || parsed.roundKey === curRoundKey)) {
 				PmCb.state.sessionFights = Math.max(0, Number(parsed.todayFights) || 0);
 				PmCb.state.sessionLosses = Math.max(0, Number(parsed.todayLosses) || 0);
 				PmCb.state.sessionCampsBuilt = Math.max(0, Number(parsed.todayCamps) || 0);

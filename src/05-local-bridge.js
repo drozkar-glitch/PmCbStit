@@ -107,12 +107,15 @@ PmCb.buildDispecerPayload = function () {
 		tabVisible: (typeof document !== 'undefined' && document.visibilityState === 'visible'),
 		fightsPersisted: true,
 		fightsDayKey: st.statsDayKey || ((typeof PmCb.getTodayDayKey === 'function') ? PmCb.getTodayDayKey() : ''),
+		statsRoundKey: st.statsRoundKey || ((typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : ''),
 		armed: Boolean(st.armed),
 		userArmSeq: Number(st.userArmSeq) || 0,
 		pendingCampsCount: Object.keys(st.pendingCampPids || {}).length,
 		phase: st.phase || 'IDLE',
 		activeMap: st.activeMap || 'main',
 		mapId: st.mapId || '',
+		gbgStateId: String(st.lastGbgStateId || ''),
+		openHammerBoxes: (typeof PmCb.countBlockingHammerBoxes === 'function') ? PmCb.countBlockingHammerBoxes() : 0,
 		worldLetter: PmCb.worldInfo?.letter || '',
 		worldLabel: PmCb.worldInfo?.label || '',
 		worldUrl: `${location.origin}${location.pathname}`,
@@ -167,10 +170,34 @@ PmCb.applyDispecerPatch = function (patch) {
 		PmCb.bridgeState.pcAutoToggle = patch.pcAutoToggle;
 	}
 
+	const hasNewFhStamp = typeof patch.closeFhStamp === 'number' &&
+		Number.isFinite(patch.closeFhStamp) &&
+		patch.closeFhStamp > (PmCb._lastCloseFhStamp || 0);
+	const hasFhSuppress = typeof patch.suppressFhBoxesSec === 'number' &&
+		Number.isFinite(patch.suppressFhBoxesSec) &&
+		patch.suppressFhBoxesSec > 0;
+	if (hasNewFhStamp || hasFhSuppress) {
+		if (typeof PmCb.armHammerBoxSuppression === 'function') {
+			PmCb.armHammerBoxSuppression(hasFhSuppress ? patch.suppressFhBoxesSec : 15, hasNewFhStamp ? patch.closeFhStamp : 0);
+		} else if (typeof PmCb.closeBlockingHammerBoxes === 'function') {
+			PmCb.closeBlockingHammerBoxes();
+		}
+	}
+
+	if (typeof patch.resetSeasonRoundKey === 'string' && patch.resetSeasonRoundKey) {
+		if (PmCb.state.statsRoundKey !== patch.resetSeasonRoundKey) {
+			PmCb.state.statsRoundKey = patch.resetSeasonRoundKey;
+			PmCb.state.seasonFights = null;
+			PmCb.state.dayStartSeasonFights = null;
+			PmCb.state.playerRank = null;
+			PmCb.state.statsSeasonEndSec = 0;
+			if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
+		}
+	}
+
 	if (
-		typeof patch.syncTodayFights === 'number' &&
-		Number.isFinite(patch.syncTodayFights) &&
-		patch.syncDayKey === ((typeof PmCb.getTodayDayKey === 'function') ? PmCb.getTodayDayKey() : '')
+		patch.syncDayKey === ((typeof PmCb.getTodayDayKey === 'function') ? PmCb.getTodayDayKey() : '') &&
+		(typeof patch.syncTodayFights === 'number' || typeof patch.syncTodayCamps === 'number')
 	) {
 		let statsDirty = false;
 		if (
@@ -182,10 +209,19 @@ PmCb.applyDispecerPatch = function (patch) {
 			PmCb.state.dayStartSeasonFights = Math.round(patch.syncDayStartSeason);
 			statsDirty = true;
 		}
-		const syncedFights = Math.max(0, Math.round(patch.syncTodayFights));
-		if (syncedFights > (Number(PmCb.state.sessionFights) || 0)) {
-			PmCb.state.sessionFights = syncedFights;
-			statsDirty = true;
+		if (typeof patch.syncTodayFights === 'number' && Number.isFinite(patch.syncTodayFights)) {
+			const syncedFights = Math.max(0, Math.round(patch.syncTodayFights));
+			if (syncedFights > (Number(PmCb.state.sessionFights) || 0)) {
+				PmCb.state.sessionFights = syncedFights;
+				statsDirty = true;
+			}
+		}
+		if (typeof patch.syncTodayCamps === 'number' && Number.isFinite(patch.syncTodayCamps)) {
+			const syncedCamps = Math.max(0, Math.round(patch.syncTodayCamps));
+			if (syncedCamps > (Number(PmCb.state.sessionCampsBuilt) || 0)) {
+				PmCb.state.sessionCampsBuilt = syncedCamps;
+				statsDirty = true;
+			}
 		}
 		if (statsDirty) {
 			if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();

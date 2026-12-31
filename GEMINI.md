@@ -19,6 +19,7 @@ Zdroj pravdy jsou `src/*.js` + `bundle.json`; `pm-cb-stit.js` je spojený výstu
 | `src/03a-network-sync.js` | Zpracování paketů (provincie, `usedBuildingSlots`, dobytí, signály, BuildingService, čas serveru, konec CB) |
 | `src/03b-autopilot-engine.js` | Rozhodování autopilota (`OPEN/PREP/FIGHT/BUILD/NEXT/STOP`), fronta táborů po boji |
 | `src/04-panel-ui.js` | Panel v prohlížeči |
+| `src/04b-hammer-box-guard.js` | Automatické rušení `GuildFights.GlobalRankingTimeout` a zavírání překryvných HTML oken Forge Hammeru při vstupu/startu CB |
 | `src/05-local-bridge.js` | Most do Dispečera (telemetrie každých 380 ms + patche nastavení) |
 
 ### Stavba Polních táborů
@@ -28,6 +29,9 @@ Zdroj pravdy jsou `src/*.js` + `bundle.json`; `pm-cb-stit.js` je spojený výstu
 - Telemetrie posílá `campPid / campUsed / campWant / campUsedSrc / campShort` (s `pendingUrgent` frontou při `inFlight`), aby Dispečer brzdil jen podle ověřených serverových dat a nezastavil se po 1. táboru kvůli odhadu.
 
 ## Poslední hotové změny
+- 2026-12-31:
+  - **Čistá hranice nového kola CB (`statsRoundKey`) a obousměrná synchronizace denních oblehů (`syncTodayCamps`):** v `01-state-styles.js` a `05-local-bridge.js` svázáno sezónní počítadlo bojů v `localStorage` s klíčem aktuálního 11denního kola CB (`getCurrentRoundKey` podle 14denního kalendáře FoE `Europe/Prague`, včetně okamžitého očištění starého `seasonFights` z minulého kola při startu nového CB a podpory `resetSeasonRoundKey` + `syncTodayCamps` z Dispečera).
+  - **Automatické zavírání překryvných HTML oken Forge Hammeru při čtvrtečním startu CB a vstupu z města (`04b-hammer-box-guard.js`):** přidán modul `src/04b-hammer-box-guard.js` napojený na `03a-network-sync.js`, `03b-autopilot-engine.js` a `05-local-bridge.js`. Při aktivním potlačení (`suppressFhBoxesSec` / `closeFhStamp` z Dispečera) i při povelu `ENTER_CB:` okamžitě ruší 500ms časovač `GuildFights.GlobalRankingTimeout` z Forge Hammeru (který při kliknutí na budovu CB těsně před otevřením kola otevíral `#GuildPlayers` *Přehled hráčů* přes pravou stranu města a budovu CB) a zavírá blokující `.window-box:not(.popped-out)` (mimo `#TooltipContainer` a `#pm-cb-panel`), `.helper-blocker`, `#GBGSeasonOverflow` a `.jq-toast-wrap`; v telemetrii posílá `gbgStateId` a `openHammerBoxes`.
 - 2026-12-29:
   - **Výchozí úplné skrytí plovoucího panelu ve hře (`panelHidden: true` + `Alt+S` + dálkové přepínání z Dispečera):** v `01-state-styles.js`, `04-panel-ui.js` a `05-local-bridge.js` je plovoucí panel `#pm-cb-panel` ve výchozím stavu na zkalibrované mapě úplně skrytý (`display: none`), aby nepřekážel ve hře, když se vše ovládá z PC Dispečera a mobilu. Automaticky se zobrazí pouze tehdy, když na mapě chybí 6bodová kalibrace nebo běží průvodce kalibrací, případně na přepnutí klávesovou zkratkou `Alt+S`, křížkem `✕` v hlavičce panelu nebo tlačítkem `👁️ Panel Štítu ve hře` z Dispečera/mobilu.
 - 2026-12-28:

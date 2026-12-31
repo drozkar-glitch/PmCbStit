@@ -637,6 +637,9 @@ PmCb.evaluateAutopilot = function () {
 			);
 			const urgentTarget = readyInCity || soonInCity;
 			if (urgentTarget) {
+				if (typeof PmCb.closeBlockingHammerBoxes === 'function') {
+					PmCb.closeBlockingHammerBoxes();
+				}
 				PmCb.state.statusText = readyInCity
 					? `⚔️ Terč ${urgentTarget.short} je otevřený — přepínám z města do mapy CB...`
 					: `⚡ Terč ${urgentTarget.short} za ${Math.ceil(urgentTarget.remainingSec)}s — přepínám z města do mapy CB...`;

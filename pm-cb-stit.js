@@ -322,6 +322,7 @@ PmCb.state = {
 	playerRank: null,
 	ownPlayerId: null,
 	statsDayKey: '',
+	statsRoundKey: '',
 	statsSeasonEndSec: 0,
 	consecutiveLosses: 0,
 	currentCameraStop: null,
@@ -373,6 +374,46 @@ PmCb.dayKeyDiffDays = function (olderKey, newerKey) {
 	return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
 };
 
+PmCb.getCurrentRoundKey = function () {
+	try {
+		const nowSec = (typeof PmCb.getAccurateNowSec === 'function')
+			? PmCb.getAccurateNowSec()
+			: ((typeof PmCb.getGameNowSec === 'function') ? PmCb.getGameNowSec() : (Date.now() / 1000));
+		let y = 2026, m = 12, d = 31, hr = 12;
+		if (typeof PmCb.getPragueTimeParts === 'function') {
+			const p = PmCb.getPragueTimeParts(nowSec);
+			y = p.year; m = p.month; d = p.day; hr = p.hour;
+		} else {
+			if (!PmCb._roundPartsFmt) {
+				PmCb._roundPartsFmt = new Intl.DateTimeFormat('en-CA', {
+					timeZone: 'Europe/Prague',
+					year: 'numeric',
+					month: '2-digit',
+					day: '2-digit',
+					hour: '2-digit',
+					hourCycle: 'h23'
+				});
+			}
+			const parts = PmCb._roundPartsFmt.formatToParts(new Date(nowSec * 1000));
+			const map = {};
+			for (const pt of parts) map[pt.type] = pt.value;
+			y = Number(map.year) || 2026;
+			m = Number(map.month) || 12;
+			d = Number(map.day) || 31;
+			hr = Number(map.hour) || 0;
+		}
+		const curUtc = Date.UTC(y, m - 1, d);
+		const anchorUtc = Date.UTC(2026, 11, 3);
+		const diffDays = Math.round((curUtc - anchorUtc) / 86400000);
+		const cyc = ((diffDays % 14) + 14) % 14;
+		const backDays = (cyc === 0 && hr < 8) ? 14 : cyc;
+		const startDt = new Date(curUtc - backDays * 86400000);
+		return `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-${String(startDt.getUTCDate()).padStart(2, '0')}`;
+	} catch (_) {
+		return PmCb.getTodayDayKey();
+	}
+};
+
 PmCb.reconcileTodayFromSeasonFights = function () {
 	const st = PmCb.state;
 	const today = PmCb.getTodayDayKey();
@@ -416,20 +457,31 @@ PmCb.saveFightStats = function () {
 	try {
 		const st = PmCb.state;
 		const dayKey = PmCb.getTodayDayKey();
+		const roundKey = PmCb.getCurrentRoundKey();
+		if (st.statsRoundKey && st.statsRoundKey !== roundKey) {
+			st.seasonFights = null;
+			st.dayStartSeasonFights = null;
+			st.playerRank = null;
+			st.statsSeasonEndSec = 0;
+		}
+		st.statsRoundKey = roundKey;
 		if (st.statsDayKey && st.statsDayKey !== dayKey) {
 			st.statsDayKey = dayKey;
 			st.sessionFights = 0;
 			st.sessionLosses = 0;
 			st.sessionCampsBuilt = 0;
-			st.dayStartSeasonFights = (typeof st.seasonFights === 'number' && Number.isFinite(st.seasonFights) && st.seasonFights >= 0)
-				? Math.round(st.seasonFights)
-				: null;
+			st.dayStartSeasonFights = (dayKey === roundKey)
+				? 0
+				: ((typeof st.seasonFights === 'number' && Number.isFinite(st.seasonFights) && st.seasonFights >= 0)
+					? Math.round(st.seasonFights)
+					: null);
 		} else {
 			st.statsDayKey = dayKey;
 		}
 		PmCb.reconcileTodayFromSeasonFights();
 		localStorage.setItem(PmCb.FIGHT_STATS_KEY, JSON.stringify({
 			dayKey,
+			roundKey,
 			updatedByTab: PmCb.TAB_ID,
 			todayFights: Number(st.sessionFights) || 0,
 			todayLosses: Number(st.sessionLosses) || 0,
@@ -447,13 +499,22 @@ PmCb.saveFightStats = function () {
 PmCb.syncFightStatsFromStorage = function () {
 	try {
 		const today = PmCb.getTodayDayKey();
+		const curRoundKey = PmCb.getCurrentRoundKey();
+		PmCb.state.statsRoundKey = curRoundKey;
 		const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
 		if (!raw) return;
 		const parsed = JSON.parse(raw);
 		if (!parsed || typeof parsed !== 'object') return;
 		const nowSec = Date.now() / 1000;
 		const endSec = Number(parsed.seasonEndSec) || 0;
-		const seasonValid = (!endSec || endSec > (nowSec - 3600));
+		const hasSameRound = parsed.roundKey
+			? (parsed.roundKey === curRoundKey)
+			: Boolean(
+				parsed.dayKey &&
+				parsed.dayKey >= curRoundKey &&
+				!(today === curRoundKey && typeof parsed.seasonFights === 'number' && parsed.seasonFights > (Number(parsed.todayFights || 0) + 500))
+			);
+		const seasonValid = hasSameRound && (!endSec || endSec > (nowSec - 3600));
 
 		if (seasonValid && typeof parsed.seasonFights === 'number' && Number.isFinite(parsed.seasonFights) && parsed.seasonFights >= 0) {
 			PmCb.state.seasonFights = parsed.seasonFights;
@@ -461,6 +522,11 @@ PmCb.syncFightStatsFromStorage = function () {
 			if (typeof parsed.playerRank === 'number' && parsed.playerRank > 0) {
 				PmCb.state.playerRank = parsed.playerRank;
 			}
+		} else if (!hasSameRound) {
+			PmCb.state.seasonFights = null;
+			PmCb.state.dayStartSeasonFights = null;
+			PmCb.state.playerRank = null;
+			PmCb.state.statsSeasonEndSec = 0;
 		}
 		if (typeof parsed.ownPlayerId === 'number' && parsed.ownPlayerId > 0) {
 			PmCb.state.ownPlayerId = parsed.ownPlayerId;
@@ -482,7 +548,9 @@ PmCb.syncFightStatsFromStorage = function () {
 			PmCb.state.sessionFights = 0;
 			PmCb.state.sessionLosses = 0;
 			PmCb.state.sessionCampsBuilt = 0;
-			if (seasonValid && PmCb.dayKeyDiffDays(parsed.dayKey, today) === 1 && typeof parsed.seasonFights === 'number' && parsed.seasonFights >= 0) {
+			if (today === curRoundKey) {
+				PmCb.state.dayStartSeasonFights = 0;
+			} else if (seasonValid && PmCb.dayKeyDiffDays(parsed.dayKey, today) === 1 && typeof parsed.seasonFights === 'number' && parsed.seasonFights >= 0) {
 				PmCb.state.dayStartSeasonFights = Math.round(parsed.seasonFights);
 			} else {
 				PmCb.state.dayStartSeasonFights = null;
@@ -494,24 +562,14 @@ PmCb.syncFightStatsFromStorage = function () {
 
 PmCb.loadFightStats = function () {
 	const today = PmCb.getTodayDayKey();
+	const curRoundKey = PmCb.getCurrentRoundKey();
 	PmCb.state.statsDayKey = today;
+	PmCb.state.statsRoundKey = curRoundKey;
 	PmCb.syncFightStatsFromStorage();
 	try {
 		const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
 		const parsed = raw ? JSON.parse(raw) : null;
-		if (parsed && parsed.dayKey && parsed.dayKey !== today) {
-			const nowSec = Date.now() / 1000;
-			const endSec = Number(parsed.seasonEndSec) || 0;
-			const seasonValid = (!endSec || endSec > (nowSec - 3600));
-			PmCb.state.sessionFights = 0;
-			PmCb.state.sessionLosses = 0;
-			PmCb.state.sessionCampsBuilt = 0;
-			PmCb.state.dayStartSeasonFights = (
-				seasonValid &&
-				PmCb.dayKeyDiffDays(parsed.dayKey, today) === 1 &&
-				typeof parsed.seasonFights === 'number' &&
-				parsed.seasonFights >= 0
-			) ? Math.round(parsed.seasonFights) : null;
+		if (parsed && (!parsed.roundKey || parsed.roundKey !== curRoundKey || (parsed.dayKey && parsed.dayKey !== today))) {
 			PmCb.saveFightStats();
 		} else if (PmCb.reconcileTodayFromSeasonFights()) {
 			PmCb.saveFightStats();
@@ -521,18 +579,30 @@ PmCb.loadFightStats = function () {
 
 PmCb.rolloverDayIfNeeded = function () {
 	const today = PmCb.getTodayDayKey();
+	const curRoundKey = PmCb.getCurrentRoundKey();
+	if (PmCb.state.statsRoundKey && PmCb.state.statsRoundKey !== curRoundKey) {
+		PmCb.state.statsRoundKey = curRoundKey;
+		PmCb.state.seasonFights = null;
+		PmCb.state.dayStartSeasonFights = (today === curRoundKey) ? 0 : null;
+		PmCb.state.playerRank = null;
+		PmCb.state.statsSeasonEndSec = 0;
+		PmCb.saveFightStats();
+	}
+	if (!PmCb.state.statsRoundKey) PmCb.state.statsRoundKey = curRoundKey;
 	if (PmCb.state.statsDayKey && PmCb.state.statsDayKey !== today) {
 		PmCb.state.statsDayKey = today;
 		PmCb.state.sessionFights = 0;
 		PmCb.state.sessionLosses = 0;
 		PmCb.state.sessionCampsBuilt = 0;
-		PmCb.state.dayStartSeasonFights = (typeof PmCb.state.seasonFights === 'number' && Number.isFinite(PmCb.state.seasonFights) && PmCb.state.seasonFights >= 0)
-			? Math.round(PmCb.state.seasonFights)
-			: null;
+		PmCb.state.dayStartSeasonFights = (today === curRoundKey)
+			? 0
+			: ((typeof PmCb.state.seasonFights === 'number' && Number.isFinite(PmCb.state.seasonFights) && PmCb.state.seasonFights >= 0)
+				? Math.round(PmCb.state.seasonFights)
+				: null);
 		try {
 			const raw = localStorage.getItem(PmCb.FIGHT_STATS_KEY);
 			const parsed = raw ? JSON.parse(raw) : null;
-			if (parsed && parsed.dayKey === today) {
+			if (parsed && parsed.dayKey === today && (!parsed.roundKey || parsed.roundKey === curRoundKey)) {
 				PmCb.state.sessionFights = Math.max(0, Number(parsed.todayFights) || 0);
 				PmCb.state.sessionLosses = Math.max(0, Number(parsed.todayLosses) || 0);
 				PmCb.state.sessionCampsBuilt = Math.max(0, Number(parsed.todayCamps) || 0);
@@ -2650,7 +2720,12 @@ PmCb.attachProxyHooks = function () {
 	PmCb.registerWsHandler(fh.proxy, 'TimeService', onTimePacket);
 
 	const onStatePacket = (data) => {
-		if (data && data.responseData) PmCb.ingestSeasonEndFromDto(data.responseData);
+		if (data && data.responseData) {
+			PmCb.ingestSeasonEndFromDto(data.responseData);
+			if (typeof PmCb.onGbgStatePacketGuard === 'function') {
+				PmCb.onGbgStatePacketGuard(data.responseData);
+			}
+		}
 	};
 	fh.proxy.addHandler('GuildBattlegroundStateService', 'all', onStatePacket);
 	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundStateService', onStatePacket);
@@ -3484,6 +3559,9 @@ PmCb.evaluateAutopilot = function () {
 			);
 			const urgentTarget = readyInCity || soonInCity;
 			if (urgentTarget) {
+				if (typeof PmCb.closeBlockingHammerBoxes === 'function') {
+					PmCb.closeBlockingHammerBoxes();
+				}
 				PmCb.state.statusText = readyInCity
 					? `⚔️ Terč ${urgentTarget.short} je otevřený — přepínám z města do mapy CB...`
 					: `⚡ Terč ${urgentTarget.short} za ${Math.ceil(urgentTarget.remainingSec)}s — přepínám z města do mapy CB...`;
@@ -4655,6 +4733,122 @@ if (document.readyState === 'loading') {
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
+PmCb.suppressHammerBoxesUntilMs = Number(PmCb.suppressHammerBoxesUntilMs) || 0;
+PmCb._lastCloseFhStamp = Number(PmCb._lastCloseFhStamp) || 0;
+PmCb._hammerBoxGuardTimer = PmCb._hammerBoxGuardTimer || null;
+
+PmCb.isHammerBoxSuppressionActive = function () {
+	return Date.now() < (Number(PmCb.suppressHammerBoxesUntilMs) || 0);
+};
+
+PmCb.cancelHammerGbgRankingTimer = function () {
+	try {
+		if (typeof GuildFights !== 'undefined' && GuildFights && GuildFights.GlobalRankingTimeout) {
+			clearTimeout(GuildFights.GlobalRankingTimeout);
+			GuildFights.GlobalRankingTimeout = null;
+		}
+	} catch (_) {}
+};
+
+PmCb.countBlockingHammerBoxes = function () {
+	if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0;
+	let count = 0;
+	const nodes = document.querySelectorAll('.window-box:not(.popped-out), .helper-blocker, #GBGSeasonOverflow');
+	for (const el of nodes) {
+		if (!el) continue;
+		const id = String(el.id || '');
+		if (id === 'TooltipContainer' || id === 'pm-cb-panel') continue;
+		const style = (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function')
+			? window.getComputedStyle(el)
+			: null;
+		if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+		count += 1;
+	}
+	return count;
+};
+
+PmCb.closeBlockingHammerBoxes = function () {
+	PmCb.cancelHammerGbgRankingTimer();
+	if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0;
+	let closed = 0;
+	const boxes = document.querySelectorAll('.window-box:not(.popped-out)');
+	for (const el of boxes) {
+		if (!el) continue;
+		const id = String(el.id || '');
+		if (id === 'TooltipContainer' || id === 'pm-cb-panel') continue;
+		try {
+			if (id && globalThis.FH?.HTML && typeof globalThis.FH.HTML.CloseOpenBox === 'function') {
+				globalThis.FH.HTML.CloseOpenBox(id);
+			}
+		} catch (_) {}
+		if (el.isConnected && typeof el.remove === 'function') {
+			el.remove();
+		}
+		closed += 1;
+	}
+
+	const extras = document.querySelectorAll('.helper-blocker, #GBGSeasonOverflow, .jq-toast-wrap');
+	for (const ex of extras) {
+		if (ex && typeof ex.remove === 'function') {
+			ex.remove();
+			closed += 1;
+		}
+	}
+	return closed;
+};
+
+PmCb.armHammerBoxSuppression = function (durationSec, stamp) {
+	const numStamp = Number(stamp) || 0;
+	if (numStamp > (PmCb._lastCloseFhStamp || 0)) {
+		PmCb._lastCloseFhStamp = numStamp;
+	}
+	const sec = Math.max(3, Math.min(900, Number(durationSec) || 20));
+	const targetUntil = Date.now() + sec * 1000;
+	if (targetUntil > (Number(PmCb.suppressHammerBoxesUntilMs) || 0)) {
+		PmCb.suppressHammerBoxesUntilMs = targetUntil;
+	}
+	PmCb.closeBlockingHammerBoxes();
+
+	if (!PmCb._hammerBoxGuardTimer) {
+		PmCb._hammerBoxGuardTimer = setInterval(() => {
+			if (!PmCb.isHammerBoxSuppressionActive()) {
+				clearInterval(PmCb._hammerBoxGuardTimer);
+				PmCb._hammerBoxGuardTimer = null;
+				return;
+			}
+			PmCb.cancelHammerGbgRankingTimer();
+			if (PmCb.countBlockingHammerBoxes() > 0) {
+				PmCb.closeBlockingHammerBoxes();
+			}
+		}, 240);
+	}
+};
+
+PmCb.onGbgStatePacketGuard = function (dto) {
+	if (!dto || typeof dto !== 'object') return;
+	if (PmCb.state && typeof dto.stateId === 'string') {
+		PmCb.state.lastGbgStateId = dto.stateId;
+	}
+	if (!PmCb.isHammerBoxSuppressionActive()) return;
+
+	PmCb.cancelHammerGbgRankingTimer();
+	if (dto.stateId !== 'participating') {
+		PmCb.closeBlockingHammerBoxes();
+		setTimeout(() => {
+			if (PmCb.isHammerBoxSuppressionActive()) PmCb.closeBlockingHammerBoxes();
+		}, 70);
+		setTimeout(() => {
+			if (PmCb.isHammerBoxSuppressionActive()) PmCb.closeBlockingHammerBoxes();
+		}, 560);
+		setTimeout(() => {
+			if (PmCb.isHammerBoxSuppressionActive()) PmCb.closeBlockingHammerBoxes();
+		}, 980);
+	}
+};
+
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
 PmCb.BRIDGE_PORT = 17580;
 PmCb.BRIDGE_BASE_URL = `http://127.0.0.1:${PmCb.BRIDGE_PORT}`;
 PmCb.bridgeState = {
@@ -4759,12 +4953,15 @@ PmCb.buildDispecerPayload = function () {
 		tabVisible: (typeof document !== 'undefined' && document.visibilityState === 'visible'),
 		fightsPersisted: true,
 		fightsDayKey: st.statsDayKey || ((typeof PmCb.getTodayDayKey === 'function') ? PmCb.getTodayDayKey() : ''),
+		statsRoundKey: st.statsRoundKey || ((typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : ''),
 		armed: Boolean(st.armed),
 		userArmSeq: Number(st.userArmSeq) || 0,
 		pendingCampsCount: Object.keys(st.pendingCampPids || {}).length,
 		phase: st.phase || 'IDLE',
 		activeMap: st.activeMap || 'main',
 		mapId: st.mapId || '',
+		gbgStateId: String(st.lastGbgStateId || ''),
+		openHammerBoxes: (typeof PmCb.countBlockingHammerBoxes === 'function') ? PmCb.countBlockingHammerBoxes() : 0,
 		worldLetter: PmCb.worldInfo?.letter || '',
 		worldLabel: PmCb.worldInfo?.label || '',
 		worldUrl: `${location.origin}${location.pathname}`,
@@ -4819,10 +5016,34 @@ PmCb.applyDispecerPatch = function (patch) {
 		PmCb.bridgeState.pcAutoToggle = patch.pcAutoToggle;
 	}
 
+	const hasNewFhStamp = typeof patch.closeFhStamp === 'number' &&
+		Number.isFinite(patch.closeFhStamp) &&
+		patch.closeFhStamp > (PmCb._lastCloseFhStamp || 0);
+	const hasFhSuppress = typeof patch.suppressFhBoxesSec === 'number' &&
+		Number.isFinite(patch.suppressFhBoxesSec) &&
+		patch.suppressFhBoxesSec > 0;
+	if (hasNewFhStamp || hasFhSuppress) {
+		if (typeof PmCb.armHammerBoxSuppression === 'function') {
+			PmCb.armHammerBoxSuppression(hasFhSuppress ? patch.suppressFhBoxesSec : 15, hasNewFhStamp ? patch.closeFhStamp : 0);
+		} else if (typeof PmCb.closeBlockingHammerBoxes === 'function') {
+			PmCb.closeBlockingHammerBoxes();
+		}
+	}
+
+	if (typeof patch.resetSeasonRoundKey === 'string' && patch.resetSeasonRoundKey) {
+		if (PmCb.state.statsRoundKey !== patch.resetSeasonRoundKey) {
+			PmCb.state.statsRoundKey = patch.resetSeasonRoundKey;
+			PmCb.state.seasonFights = null;
+			PmCb.state.dayStartSeasonFights = null;
+			PmCb.state.playerRank = null;
+			PmCb.state.statsSeasonEndSec = 0;
+			if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();
+		}
+	}
+
 	if (
-		typeof patch.syncTodayFights === 'number' &&
-		Number.isFinite(patch.syncTodayFights) &&
-		patch.syncDayKey === ((typeof PmCb.getTodayDayKey === 'function') ? PmCb.getTodayDayKey() : '')
+		patch.syncDayKey === ((typeof PmCb.getTodayDayKey === 'function') ? PmCb.getTodayDayKey() : '') &&
+		(typeof patch.syncTodayFights === 'number' || typeof patch.syncTodayCamps === 'number')
 	) {
 		let statsDirty = false;
 		if (
@@ -4834,10 +5055,19 @@ PmCb.applyDispecerPatch = function (patch) {
 			PmCb.state.dayStartSeasonFights = Math.round(patch.syncDayStartSeason);
 			statsDirty = true;
 		}
-		const syncedFights = Math.max(0, Math.round(patch.syncTodayFights));
-		if (syncedFights > (Number(PmCb.state.sessionFights) || 0)) {
-			PmCb.state.sessionFights = syncedFights;
-			statsDirty = true;
+		if (typeof patch.syncTodayFights === 'number' && Number.isFinite(patch.syncTodayFights)) {
+			const syncedFights = Math.max(0, Math.round(patch.syncTodayFights));
+			if (syncedFights > (Number(PmCb.state.sessionFights) || 0)) {
+				PmCb.state.sessionFights = syncedFights;
+				statsDirty = true;
+			}
+		}
+		if (typeof patch.syncTodayCamps === 'number' && Number.isFinite(patch.syncTodayCamps)) {
+			const syncedCamps = Math.max(0, Math.round(patch.syncTodayCamps));
+			if (syncedCamps > (Number(PmCb.state.sessionCampsBuilt) || 0)) {
+				PmCb.state.sessionCampsBuilt = syncedCamps;
+				statsDirty = true;
+			}
 		}
 		if (statsDirty) {
 			if (typeof PmCb.saveFightStats === 'function') PmCb.saveFightStats();

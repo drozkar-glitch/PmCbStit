@@ -1355,7 +1355,12 @@ PmCb.attachProxyHooks = function () {
 	PmCb.registerWsHandler(fh.proxy, 'TimeService', onTimePacket);
 
 	const onStatePacket = (data) => {
-		if (data && data.responseData) PmCb.ingestSeasonEndFromDto(data.responseData);
+		if (data && data.responseData) {
+			PmCb.ingestSeasonEndFromDto(data.responseData);
+			if (typeof PmCb.onGbgStatePacketGuard === 'function') {
+				PmCb.onGbgStatePacketGuard(data.responseData);
+			}
+		}
 	};
 	fh.proxy.addHandler('GuildBattlegroundStateService', 'all', onStatePacket);
 	PmCb.registerWsHandler(fh.proxy, 'GuildBattlegroundStateService', onStatePacket);
