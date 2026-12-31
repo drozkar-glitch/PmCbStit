@@ -835,6 +835,9 @@ PmCb.ingestBattleground = function (bg) {
 		nextProvs[pid] = PmCb.normalizeProvince(withId, mapId, PmCb.state.provinces[pid], { isInitialLoad: true });
 	}
 	PmCb.state.provinces = nextProvs;
+	if (typeof PmCb.rebuildCbGuildsIndex === 'function') {
+		PmCb.rebuildCbGuildsIndex(Array.isArray(bg.battlegroundParticipants) ? bg.battlegroundParticipants : []);
+	}
 
 	const nextSignals = {};
 	PmCb.collectSignalCollection(bg.signals, nextSignals);
@@ -882,6 +885,9 @@ PmCb.ingestBattleground = function (bg) {
 
 	if (PmCb.state.phase !== 'STOPPED' && !PmCb.state.userPaused) PmCb.state.armed = true;
 	if (typeof PmCb.updateHqVpPctFromProvinces === 'function') PmCb.updateHqVpPctFromProvinces();
+	if (typeof PmCb.rebuildCbGuildsIndex === 'function' && (!PmCb.state.cbGuilds || PmCb.state.cbGuilds.some((g) => g.spawnId === null))) {
+		PmCb.rebuildCbGuildsIndex();
+	}
 	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
@@ -1079,6 +1085,9 @@ PmCb.ingestProvincesArray = function (arr) {
 		}
 	}
 	if (typeof PmCb.updateHqVpPctFromProvinces === 'function') PmCb.updateHqVpPctFromProvinces();
+	if (typeof PmCb.rebuildCbGuildsIndex === 'function' && (!PmCb.state.cbGuilds || PmCb.state.cbGuilds.some((g) => g.spawnId === null))) {
+		PmCb.rebuildCbGuildsIndex();
+	}
 	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
@@ -1266,7 +1275,9 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 			const chkManual = PmCb.checkProvinceEligibility(previewPid, null, { allowWithoutFocus: true });
 			if (!chkManual.ok) {
 				const sLbl = PmCb.state.provinces[previewPid]?.short || ('ID ' + previewPid);
-				if (String(chkManual.code || '').indexOf('DRZIM_') === 0) {
+				if (String(chkManual.code || '').indexOf('SPOJENEC_') === 0) {
+					PmCb.state.statusText = `🤝 Sektor ${sLbl} je u domečku spojence — nezavírám (${chkManual.code})`;
+				} else if (String(chkManual.code || '').indexOf('DRZIM_') === 0 || String(chkManual.code || '').indexOf('HLIDAM_STRED_') === 0) {
 					PmCb.state.statusText = `✋ Sektor ${sLbl} je nastaven jako nezavírat (${chkManual.code})`;
 				} else {
 					PmCb.state.statusText = `⚠️ Ručně otevřený ${sLbl} přeskočen (${chkManual.code})`;

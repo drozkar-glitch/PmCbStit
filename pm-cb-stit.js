@@ -50,6 +50,8 @@ PmCb.getWorldDefaults = function () {
 			volcano_archipelago: [],
 			waterfall_archipelago: []
 		},
+		allyRoundKey: '',
+		allyGuildIds: [],
 		ignoreLimits: false,
 		fightUnmarked: true,
 		guardCenterRings: false,
@@ -74,6 +76,20 @@ PmCb.sanitizeHeldMapList = function (arr) {
 	for (const raw of arr) {
 		const id = Number(raw);
 		if (Number.isInteger(id) && id >= 0 && id <= 80 && !seen[id]) {
+			seen[id] = true;
+			out.push(id);
+		}
+	}
+	return out;
+};
+
+PmCb.sanitizeAllyGuildIds = function (arr) {
+	if (!Array.isArray(arr)) return [];
+	const seen = {};
+	const out = [];
+	for (const raw of arr) {
+		const id = Number(raw);
+		if (Number.isInteger(id) && id > 0 && !seen[id]) {
 			seen[id] = true;
 			out.push(id);
 		}
@@ -106,6 +122,8 @@ PmCb.loadSettings = function () {
 			volcano_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.volcano_archipelago),
 			waterfall_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.waterfall_archipelago)
 		};
+		merged.allyRoundKey = (typeof merged.allyRoundKey === 'string') ? merged.allyRoundKey.trim() : '';
+		merged.allyGuildIds = PmCb.sanitizeAllyGuildIds(parsed && parsed.allyGuildIds);
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
 		merged.guardCenterRings = Boolean(merged.guardCenterRings);
 		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
@@ -190,6 +208,8 @@ PmCb.syncHeldSectorsSeasonBoundary = function (exactEndSec) {
 			volcano_archipelago: [],
 			waterfall_archipelago: []
 		};
+		PmCb.settings.allyGuildIds = [];
+		PmCb.settings.allyRoundKey = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
 		PmCb.settings.holdSeasonEndSec = endSec;
 		PmCb.saveSettings();
 	}
@@ -305,6 +325,9 @@ PmCb.state = {
 	activeMap: 'main',
 	mapId: null,
 	ownParticipantId: null,
+	lastParticipantsRaw: [],
+	cbGuilds: [],
+	allyEditStamp: 0,
 	provinces: {},
 	signals: {},
 	attrition: null,
@@ -425,6 +448,195 @@ PmCb.getCurrentRoundKey = function () {
 	} catch (_) {
 		return PmCb.getTodayDayKey();
 	}
+};
+
+PmCb.isInCbOffSeasonBreak = function () {
+	try {
+		const nowSec = (typeof PmCb.getAccurateNowSec === 'function')
+			? PmCb.getAccurateNowSec()
+			: ((typeof PmCb.getGameNowSec === 'function') ? PmCb.getGameNowSec() : (Date.now() / 1000));
+		let y = 2026, m = 12, d = 31, hr = 12;
+		if (typeof PmCb.getPragueTimeParts === 'function') {
+			const p = PmCb.getPragueTimeParts(nowSec);
+			y = p.year; m = p.month; d = p.day; hr = p.hour;
+		} else {
+			if (!PmCb._roundPartsFmt) {
+				PmCb._roundPartsFmt = new Intl.DateTimeFormat('en-CA', {
+					timeZone: 'Europe/Prague',
+					year: 'numeric',
+					month: '2-digit',
+					day: '2-digit',
+					hour: '2-digit',
+					hourCycle: 'h23'
+				});
+			}
+			const parts = PmCb._roundPartsFmt.formatToParts(new Date(nowSec * 1000));
+			const map = {};
+			for (const pt of parts) map[pt.type] = pt.value;
+			y = Number(map.year) || 2026;
+			m = Number(map.month) || 12;
+			d = Number(map.day) || 31;
+			hr = Number(map.hour) || 0;
+		}
+		const curUtc = Date.UTC(y, m - 1, d);
+		const anchorUtc = Date.UTC(2026, 11, 3);
+		const diffDays = Math.round((curUtc - anchorUtc) / 86400000);
+		const cyc = ((diffDays % 14) + 14) % 14;
+		return (cyc === 0 && hr < 8) || (cyc === 11 && hr >= 8) || cyc >= 12;
+	} catch (_) {
+		return false;
+	}
+};
+
+PmCb.ensureAllyRoundValid = function () {
+	if (!PmCb.settings) return '';
+	const curRk = PmCb.getCurrentRoundKey();
+	const inBreak = PmCb.isInCbOffSeasonBreak() && (!PmCb.state || PmCb.state.activeMap !== 'gg');
+	if (inBreak) {
+		if ((PmCb.settings.allyGuildIds && PmCb.settings.allyGuildIds.length > 0) || PmCb.settings.allyRoundKey) {
+			PmCb.settings.allyGuildIds = [];
+			PmCb.settings.allyRoundKey = '';
+			PmCb.saveSettings();
+		}
+		return curRk;
+	}
+	const prevRk = String(PmCb.settings.allyRoundKey || '').trim();
+	if (prevRk && curRk && prevRk !== curRk) {
+		PmCb.settings.allyGuildIds = [];
+		PmCb.settings.allyRoundKey = curRk;
+		PmCb.saveSettings();
+	} else if (!prevRk && curRk && PmCb.settings.allyGuildIds && PmCb.settings.allyGuildIds.length > 0) {
+		PmCb.settings.allyRoundKey = curRk;
+		PmCb.saveSettings();
+	}
+	return curRk;
+};
+
+PmCb.rebuildCbGuildsIndex = function (rawParticipants) {
+	if (Array.isArray(rawParticipants)) {
+		PmCb.state.lastParticipantsRaw = rawParticipants;
+	}
+	PmCb.ensureAllyRoundValid();
+	const parts = Array.isArray(PmCb.state.lastParticipantsRaw) ? PmCb.state.lastParticipantsRaw : [];
+	const mapId = PmCb.state.mapId;
+	const ownId = PmCb.state.ownParticipantId;
+	const provs = PmCb.state.provinces || {};
+	const out = [];
+
+	for (let idx = 0; idx < parts.length; idx++) {
+		const p = parts[idx];
+		if (!p || typeof p !== 'object') continue;
+		const partId = (p.participantId !== undefined && p.participantId !== null) ? Number(p.participantId) : idx;
+		if (!Number.isFinite(partId)) continue;
+		if (ownId !== null && ownId !== undefined && partId === Number(ownId)) continue;
+
+		const rawClanId = Number(p.clan && p.clan.id);
+		const guildId = (Number.isInteger(rawClanId) && rawClanId > 0) ? rawClanId : (1000000 + Math.max(1, Math.round(partId)));
+		const name = String((p.clan && p.clan.name) || p.name || '').trim() || `Cech #${partId}`;
+
+		let spawnProv = null;
+		for (const pr of Object.values(provs)) {
+			if (pr && pr.isSpawnSpot && Number(pr.ownerId) === partId) {
+				spawnProv = pr;
+				break;
+			}
+		}
+		const spawnMeta = (spawnProv && typeof PmCb.getSectorMeta === 'function')
+			? PmCb.getSectorMeta(mapId, spawnProv.id)
+			: null;
+		const rawConns = (spawnMeta && Array.isArray(spawnMeta.connections)) ? spawnMeta.connections : [];
+		const neighborIds = [];
+		const neighborShorts = [];
+		for (const nid of rawConns) {
+			const nPr = provs[nid];
+			if (nPr && nPr.isSpawnSpot) continue;
+			neighborIds.push(nid);
+			const nMeta = (typeof PmCb.getSectorMeta === 'function') ? PmCb.getSectorMeta(mapId, nid) : null;
+			neighborShorts.push(nMeta ? nMeta.short : ('S' + nid));
+		}
+
+		out.push({
+			guildId,
+			participantId: partId,
+			name,
+			spawnId: spawnProv ? spawnProv.id : null,
+			spawnShort: spawnMeta ? spawnMeta.short : (spawnProv ? String(spawnProv.short || '') : ''),
+			neighborIds,
+			neighborShorts
+		});
+	}
+
+	PmCb.state.cbGuilds = out;
+	if (out.length > 0 && Array.isArray(PmCb.settings.allyGuildIds) && PmCb.settings.allyGuildIds.length > 0) {
+		const validSet = {};
+		for (const g of out) validSet[g.guildId] = true;
+		const filtered = PmCb.settings.allyGuildIds.filter((gid) => Boolean(validSet[gid]));
+		if (filtered.length !== PmCb.settings.allyGuildIds.length) {
+			PmCb.settings.allyGuildIds = filtered;
+			PmCb.saveSettings();
+		}
+	}
+	return out;
+};
+
+PmCb.isAllyGuildSelected = function (guildId) {
+	PmCb.ensureAllyRoundValid();
+	const gid = Number(guildId);
+	return Array.isArray(PmCb.settings.allyGuildIds) && PmCb.settings.allyGuildIds.indexOf(gid) >= 0;
+};
+
+PmCb.setAllyGuilds = function (guildIdsArr, roundKeyOpt, fromBridge) {
+	const curRk = PmCb.ensureAllyRoundValid();
+	if (roundKeyOpt && curRk && String(roundKeyOpt).trim() !== curRk) {
+		return PmCb.settings.allyGuildIds || [];
+	}
+	let clean = PmCb.sanitizeAllyGuildIds(guildIdsArr);
+	if (Array.isArray(PmCb.state.cbGuilds) && PmCb.state.cbGuilds.length > 0) {
+		const validSet = {};
+		for (const g of PmCb.state.cbGuilds) validSet[g.guildId] = true;
+		clean = clean.filter((gid) => Boolean(validSet[gid]));
+	}
+	PmCb.settings.allyGuildIds = clean;
+	PmCb.settings.allyRoundKey = curRk;
+	PmCb.stampCurrentSeasonForHeldSectors();
+	if (!fromBridge) {
+		PmCb.state.allyEditStamp = Date.now();
+	}
+	PmCb.saveSettings();
+	if (typeof PmCb.evaluateAutopilot === 'function') PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (!fromBridge && typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	return clean;
+};
+
+PmCb.toggleAllyGuild = function (guildId) {
+	PmCb.ensureAllyRoundValid();
+	const gid = Number(guildId);
+	if (!Number.isInteger(gid) || gid <= 0) return false;
+	const cur = Array.isArray(PmCb.settings.allyGuildIds) ? PmCb.settings.allyGuildIds.slice() : [];
+	const idx = cur.indexOf(gid);
+	if (idx >= 0) cur.splice(idx, 1);
+	else cur.push(gid);
+	if (typeof PmCb.playTone === 'function') PmCb.playTone('calib');
+	PmCb.setAllyGuilds(cur, '', false);
+	return idx < 0;
+};
+
+PmCb.getAllyProtectedInfo = function (provId, mapId) {
+	PmCb.ensureAllyRoundValid();
+	const sel = PmCb.settings && PmCb.settings.allyGuildIds;
+	if (!Array.isArray(sel) || sel.length === 0) return null;
+	const mId = mapId || (PmCb.state && PmCb.state.mapId);
+	if (mId !== 'volcano_archipelago' && mId !== 'waterfall_archipelago') return null;
+	const pid = Number(provId);
+	if (!Number.isInteger(pid) || pid < 0) return null;
+	const guilds = (PmCb.state && Array.isArray(PmCb.state.cbGuilds)) ? PmCb.state.cbGuilds : [];
+	for (const g of guilds) {
+		if (sel.indexOf(g.guildId) >= 0 && Array.isArray(g.neighborIds) && g.neighborIds.indexOf(pid) >= 0) {
+			return g;
+		}
+	}
+	return null;
 };
 
 PmCb.reconcileTodayFromSeasonFights = function () {
@@ -2213,6 +2425,9 @@ PmCb.ingestBattleground = function (bg) {
 		nextProvs[pid] = PmCb.normalizeProvince(withId, mapId, PmCb.state.provinces[pid], { isInitialLoad: true });
 	}
 	PmCb.state.provinces = nextProvs;
+	if (typeof PmCb.rebuildCbGuildsIndex === 'function') {
+		PmCb.rebuildCbGuildsIndex(Array.isArray(bg.battlegroundParticipants) ? bg.battlegroundParticipants : []);
+	}
 
 	const nextSignals = {};
 	PmCb.collectSignalCollection(bg.signals, nextSignals);
@@ -2260,6 +2475,9 @@ PmCb.ingestBattleground = function (bg) {
 
 	if (PmCb.state.phase !== 'STOPPED' && !PmCb.state.userPaused) PmCb.state.armed = true;
 	if (typeof PmCb.updateHqVpPctFromProvinces === 'function') PmCb.updateHqVpPctFromProvinces();
+	if (typeof PmCb.rebuildCbGuildsIndex === 'function' && (!PmCb.state.cbGuilds || PmCb.state.cbGuilds.some((g) => g.spawnId === null))) {
+		PmCb.rebuildCbGuildsIndex();
+	}
 	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.updatePanelVisibility === 'function') PmCb.updatePanelVisibility();
@@ -2457,6 +2675,9 @@ PmCb.ingestProvincesArray = function (arr) {
 		}
 	}
 	if (typeof PmCb.updateHqVpPctFromProvinces === 'function') PmCb.updateHqVpPctFromProvinces();
+	if (typeof PmCb.rebuildCbGuildsIndex === 'function' && (!PmCb.state.cbGuilds || PmCb.state.cbGuilds.some((g) => g.spawnId === null))) {
+		PmCb.rebuildCbGuildsIndex();
+	}
 	PmCb.reactIfActiveSignalBlocked();
 	PmCb.evaluateAutopilot();
 	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel();
@@ -2644,7 +2865,9 @@ PmCb.handleArmyPreviewRpc = function (data, postData) {
 			const chkManual = PmCb.checkProvinceEligibility(previewPid, null, { allowWithoutFocus: true });
 			if (!chkManual.ok) {
 				const sLbl = PmCb.state.provinces[previewPid]?.short || ('ID ' + previewPid);
-				if (String(chkManual.code || '').indexOf('DRZIM_') === 0) {
+				if (String(chkManual.code || '').indexOf('SPOJENEC_') === 0) {
+					PmCb.state.statusText = `🤝 Sektor ${sLbl} je u domečku spojence — nezavírám (${chkManual.code})`;
+				} else if (String(chkManual.code || '').indexOf('DRZIM_') === 0 || String(chkManual.code || '').indexOf('HLIDAM_STRED_') === 0) {
 					PmCb.state.statusText = `✋ Sektor ${sLbl} je nastaven jako nezavírat (${chkManual.code})`;
 				} else {
 					PmCb.state.statusText = `⚠️ Ručně otevřený ${sLbl} přeskočen (${chkManual.code})`;
@@ -3172,16 +3395,21 @@ PmCb.getEffectiveStopMargin = function (provId, mapId) {
 	const baseMargin = Math.max(0, Number(PmCb.settings.stopMargin) || 0);
 	const mId = mapId || PmCb.state.mapId;
 	const isManualHeld = typeof PmCb.isSectorHeld === 'function' && PmCb.isSectorHeld(provId, mId);
+	const allyGuild = typeof PmCb.getAllyProtectedInfo === 'function' ? PmCb.getAllyProtectedInfo(provId, mId) : null;
+	const isAllyHeld = Boolean(allyGuild);
 	const isCenterHeld = typeof PmCb.isCenterGuardHoldingNow === 'function' && PmCb.isCenterGuardHoldingNow(provId, mId);
-	const isHeld = isManualHeld || isCenterHeld;
+	const isHeld = isManualHeld || isAllyHeld || isCenterHeld;
 	const holdMargin = isHeld ? Math.max(1, Number(PmCb.settings.holdStopMargin) || 5) : 0;
 	return {
 		isHeld,
 		isManualHeld,
+		isAllyHeld,
+		allyName: allyGuild ? allyGuild.name : '',
 		isCenterHeld,
 		holdMargin,
 		effMargin: Math.max(baseMargin, holdMargin),
-		isCenterReason: !isManualHeld && isCenterHeld && holdMargin >= baseMargin && holdMargin > 0,
+		isAllyReason: !isManualHeld && isAllyHeld && holdMargin >= baseMargin && holdMargin > 0,
+		isCenterReason: !isManualHeld && !isAllyHeld && isCenterHeld && holdMargin >= baseMargin && holdMargin > 0,
 		isHoldReason: isHeld && holdMargin >= baseMargin && holdMargin > 0
 	};
 };
@@ -3222,13 +3450,15 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 	const prog = PmCb.getOwnProgress(prov);
 	const hm = PmCb.getEffectiveStopMargin(pid, PmCb.state.mapId);
 	if (hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin)) {
-		const tag = hm.isCenterReason ? 'HLIDAM_STRED' : (hm.isHoldReason ? 'DRZIM' : 'REZERVA');
+		const tag = hm.isAllyReason ? 'SPOJENEC' : (hm.isCenterReason ? 'HLIDAM_STRED' : (hm.isHoldReason ? 'DRZIM' : 'REZERVA'));
 		return {
 			ok: false,
 			code: `${tag}_${prog.progress}_${prog.maxProgress}`,
 			unlocked: true,
 			isHeld: hm.isHeld,
 			isManualHeld: hm.isManualHeld,
+			isAllyHeld: hm.isAllyHeld,
+			allyName: hm.allyName,
 			isCenterHeld: hm.isCenterHeld,
 			atHoldCap: true,
 			prov,
@@ -3290,6 +3520,8 @@ PmCb.getWatchedTargets = function () {
 			isFocus: sig === 'focus',
 			isHeld: hm.isHeld,
 			isManualHeld: hm.isManualHeld,
+			isAllyHeld: hm.isAllyHeld,
+			allyName: hm.allyName,
 			isCenterHeld: hm.isCenterHeld,
 			atHoldCap: atHoldCap,
 			adjacent: adj,
@@ -3857,9 +4089,11 @@ PmCb.evaluateAutopilot = function () {
 				const p = check.prov;
 				const pr = check.prog;
 				const hmNow = PmCb.getEffectiveStopMargin(p.id, PmCb.state.mapId);
-				const holdNote = (hmNow.isCenterHeld && !hmNow.isManualHeld)
-					? ` [🛡️-${hmNow.holdMargin}]`
-					: (hmNow.isHeld ? ` [✋-${hmNow.holdMargin}]` : '');
+				const holdNote = hmNow.isManualHeld
+					? ` [✋-${hmNow.holdMargin}]`
+					: (hmNow.isAllyHeld
+						? ` [🤝-${hmNow.holdMargin}]`
+						: (hmNow.isCenterHeld ? ` [🛡️-${hmNow.holdMargin}]` : ''));
 				const progTxt = pr.maxProgress > 0 ? ` (${pr.progress}/${pr.maxProgress}${holdNote})` : holdNote;
 				const attLabel = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
 				const icon = (curSig === 'focus') ? '🎯' : '⚔️';
@@ -3988,14 +4222,27 @@ PmCb.evaluateAutopilot = function () {
 		t.unlocked &&
 		t.adjacent &&
 		t.atHoldCap &&
-		(String(t.reason || '').indexOf('DRZIM_') === 0 || String(t.reason || '').indexOf('HLIDAM_STRED_') === 0)
+		(
+			String(t.reason || '').indexOf('DRZIM_') === 0 ||
+			String(t.reason || '').indexOf('SPOJENEC_') === 0 ||
+			String(t.reason || '').indexOf('HLIDAM_STRED_') === 0
+		)
 	);
 	if (heldPaused) {
-		const isCenterGuard = String(heldPaused.reason || '').indexOf('HLIDAM_STRED_') === 0;
-		PmCb.state.statusText = isCenterGuard
-			? `🛡️ Hlídám střed (1–2): ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — zavřu, jakmile soupeř vezme okolí`
-			: `✋ Držím před koncem: ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — čekám na další sektor`;
-		PmCb.setTitleCommand(`WAIT:${isCenterGuard ? 'HLIDAM' : 'DRZIM'}_${heldPaused.short}`);
+		const rStr = String(heldPaused.reason || '');
+		const isAllyHold = rStr.indexOf('SPOJENEC_') === 0;
+		const isCenterGuard = rStr.indexOf('HLIDAM_STRED_') === 0;
+		if (isAllyHold) {
+			const allyPart = heldPaused.allyName ? ` (${heldPaused.allyName})` : '';
+			PmCb.state.statusText = `🤝 Spojenec${allyPart}: nezavírám okolí domečku ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress})`;
+			PmCb.setTitleCommand(`WAIT:SPOJENEC_${heldPaused.short}`);
+		} else if (isCenterGuard) {
+			PmCb.state.statusText = `🛡️ Hlídám střed (1–2): ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — zavřu, jakmile soupeř vezme okolí`;
+			PmCb.setTitleCommand(`WAIT:HLIDAM_${heldPaused.short}`);
+		} else {
+			PmCb.state.statusText = `✋ Držím před koncem: ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — čekám na další sektor`;
+			PmCb.setTitleCommand(`WAIT:DRZIM_${heldPaused.short}`);
+		}
 		return;
 	}
 
@@ -5065,16 +5312,20 @@ PmCb.renderPanel = function (forceRebuild) {
 	const effHoldMapId = (typeof PmCb.getEffectiveHoldMapId === 'function') ? PmCb.getEffectiveHoldMapId(mapId) : (mapId || 'volcano_archipelago');
 	const heldIds = (typeof PmCb.getHeldSectorIds === 'function') ? PmCb.getHeldSectorIds(effHoldMapId) : [];
 	const holdMarginVal = Math.max(1, Number(PmCb.settings.holdStopMargin) || 5);
+	if (typeof PmCb.ensureAllyRoundValid === 'function') PmCb.ensureAllyRoundValid();
+	const cbGuilds = Array.isArray(PmCb.state.cbGuilds) ? PmCb.state.cbGuilds : [];
+	const allyGuildIds = Array.isArray(PmCb.settings.allyGuildIds) ? PmCb.settings.allyGuildIds : [];
 
 	const structSig = JSON.stringify({
 		w: wiz.active ? wiz.step : 0, wErr: wiz.errorMsg || '',
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, hm: effHoldMapId, hIds: heldIds, hM: holdMarginVal,
+		alG: cbGuilds.map((g) => `${g.guildId}:${g.spawnShort}`), alSel: allyGuildIds,
 		c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
 		unl: unl, ao: allOpen, gc: guardCenter, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
 		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
-		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
+		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isAllyHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
 	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
@@ -5160,7 +5411,7 @@ PmCb.renderPanel = function (forceRebuild) {
 			const pCls = unl ? 'inf' : (t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err'));
 			const timeOrProg = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
 			const icon = t.isFocus ? '🎯' : '⚔️';
-			const holdBadge = t.isManualHeld ? ' ✋' : (t.isCenterHeld ? ' 🛡️' : '');
+			const holdBadge = t.isManualHeld ? ' ✋' : (t.isAllyHeld ? ' 🤝' : (t.isCenterHeld ? ' 🛡️' : ''));
 			const rowCls = `pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}${t.isHeld ? ' held' : ''}`;
 			const holdBtnCls = `pmcb-icon-btn pmcb-hold-btn${t.isManualHeld ? ' held-on' : ''}`;
 			const holdBtnTitle = t.isManualHeld
@@ -5201,6 +5452,16 @@ PmCb.renderPanel = function (forceRebuild) {
 	const holdMapSwitchHtml = !mapId
 		? `<button class="pmcb-btn-sec" id="pmcb-btn-hold-map" style="padding:1px 6px;font-size:10.5px;" title="Přepnout mapu pro předběžný výběr sektorů">${effHoldMapId === 'waterfall_archipelago' ? 'Vodopád ⇄' : 'Sopka ⇄'}</button>`
 		: '';
+	const allyChipsHtml = cbGuilds.length === 0
+		? `<div class="pmcb-sub">Cechy se načtou po vstupu do mapy CB (platí jen pro toto kolo CB).</div>`
+		: `<div class="pmcb-hold-chips">${cbGuilds.map((g) => {
+			const isAl = allyGuildIds.indexOf(g.guildId) >= 0;
+			const nTxt = (Array.isArray(g.neighborShorts) && g.neighborShorts.length > 0) ? ` (${g.neighborShorts.join(', ')})` : '';
+			const activeStyle = isAl
+				? 'border-color:#10b981;background:rgba(16,185,129,0.24);color:#d1fae5;cursor:pointer;'
+				: 'opacity:0.82;cursor:pointer;';
+			return `<button type="button" class="pmcb-hold-chip pmcb-ally-btn" data-gid="${g.guildId}" style="${activeStyle}" title="Nezavírat okolí domečku ${g.spawnShort || ''} cechu ${g.name}${nTxt} (jen toto kolo CB)">${isAl ? '🤝 ' : '⚪ '}${g.name}${nTxt}</button>`;
+		}).join('')}</div>`;
 
 	const campStyle = autoCamps ? 'border-color:#f59e0b;color:#fde68a;background:rgba(217,119,6,0.22);' : '';
 	const campModeShort = campMode === 'vp'
@@ -5250,6 +5511,10 @@ PmCb.renderPanel = function (forceRebuild) {
 			<div class="pmcb-row${dimCls}"><span>Stop při oslabení:</span><input type="number" class="pmcb-input" id="pmcb-in-att" min="1" max="5000" step="5" value="${PmCb.settings.maxAttrition}"></div>
 			<div class="pmcb-row"><span>Rezerva před zavřením (vše):</span><input type="number" class="pmcb-input" id="pmcb-in-margin" min="0" max="50" step="1" value="${PmCb.settings.stopMargin}"></div>
 			<div class="pmcb-row"><span>Stop po prohrách v řadě:</span><input type="number" class="pmcb-input" id="pmcb-in-loss" min="1" max="15" step="1" value="${PmCb.settings.maxConsecutiveLosses}"></div>
+		</div>
+		<div class="pmcb-card">
+			<div class="pmcb-row"><span title="Zaškrtni spojenecký cech — autopilot nebude zavírat sektory přímo kolem jeho základního domečku (samo skončí s koncem kola CB)"><b>🤝 Spojenci v tomto CB (okolí domečku):</b></span></div>
+			${allyChipsHtml}
 		</div>
 		<div class="pmcb-card">
 			<div class="pmcb-row">
@@ -5380,6 +5645,14 @@ PmCb.renderPanel = function (forceRebuild) {
 		b.onclick = () => {
 			PmCb.touchPanelActivity(false);
 			PmCb.removeHeldSector(Number(b.dataset.id) || 0, effHoldMapId);
+		};
+	});
+	body.querySelectorAll('.pmcb-ally-btn').forEach((b) => {
+		b.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.toggleAllyGuild === 'function') {
+				PmCb.toggleAllyGuild(Number(b.dataset.gid) || 0);
+			}
 		};
 	});
 	body.querySelectorAll('.pmcb-hold-btn').forEach((b) => {
@@ -5594,6 +5867,7 @@ PmCb.readCurrentBridgeCmd = function () {
 
 PmCb.buildDispecerPayload = function () {
 	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
+	if (typeof PmCb.ensureAllyRoundValid === 'function') PmCb.ensureAllyRoundValid();
 	const st = PmCb.state || {};
 	const cfg = PmCb.settings || {};
 	const cmd = PmCb.readCurrentBridgeCmd();
@@ -5690,6 +5964,18 @@ PmCb.buildDispecerPayload = function () {
 				const sm = (typeof PmCb.getSectorMeta === 'function') ? PmCb.getSectorMeta(st.mapId, hid) : null;
 				return sm ? sm.short : String(hid);
 			})
+			: [],
+		allyRoundKey: String(cfg.allyRoundKey || ((typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '')),
+		allyGuildIds: Array.isArray(cfg.allyGuildIds) ? cfg.allyGuildIds : [],
+		allyEditStamp: Number(st.allyEditStamp) || 0,
+		cbGuilds: Array.isArray(st.cbGuilds)
+			? st.cbGuilds.map((g) => ({
+				guildId: g.guildId,
+				participantId: g.participantId,
+				name: g.name,
+				spawnShort: g.spawnShort || '',
+				neighborShorts: Array.isArray(g.neighborShorts) ? g.neighborShorts : []
+			}))
 			: [],
 		maxConsecutiveLosses: cfg.maxConsecutiveLosses,
 		fightUnmarked: Boolean(cfg.fightUnmarked),
@@ -5830,6 +6116,9 @@ PmCb.applyDispecerPatch = function (patch) {
 	}
 	if (typeof patch.toggleHoldSectorId === 'number' && Number.isInteger(patch.toggleHoldSectorId) && typeof PmCb.toggleHeldSector === 'function') {
 		PmCb.toggleHeldSector(patch.toggleHoldSectorId, PmCb.state.mapId);
+	}
+	if (Array.isArray(patch.allyGuildIds) && typeof PmCb.setAllyGuilds === 'function') {
+		PmCb.setAllyGuilds(patch.allyGuildIds, patch.allyRoundKey || '', true);
 	}
 
 	if (typeof patch.fightUnmarked === 'boolean' && patch.fightUnmarked !== Boolean(PmCb.settings.fightUnmarked)) {

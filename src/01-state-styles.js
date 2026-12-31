@@ -44,6 +44,8 @@ PmCb.getWorldDefaults = function () {
 			volcano_archipelago: [],
 			waterfall_archipelago: []
 		},
+		allyRoundKey: '',
+		allyGuildIds: [],
 		ignoreLimits: false,
 		fightUnmarked: true,
 		guardCenterRings: false,
@@ -68,6 +70,20 @@ PmCb.sanitizeHeldMapList = function (arr) {
 	for (const raw of arr) {
 		const id = Number(raw);
 		if (Number.isInteger(id) && id >= 0 && id <= 80 && !seen[id]) {
+			seen[id] = true;
+			out.push(id);
+		}
+	}
+	return out;
+};
+
+PmCb.sanitizeAllyGuildIds = function (arr) {
+	if (!Array.isArray(arr)) return [];
+	const seen = {};
+	const out = [];
+	for (const raw of arr) {
+		const id = Number(raw);
+		if (Number.isInteger(id) && id > 0 && !seen[id]) {
 			seen[id] = true;
 			out.push(id);
 		}
@@ -100,6 +116,8 @@ PmCb.loadSettings = function () {
 			volcano_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.volcano_archipelago),
 			waterfall_archipelago: PmCb.sanitizeHeldMapList(rawHoldMap.waterfall_archipelago)
 		};
+		merged.allyRoundKey = (typeof merged.allyRoundKey === 'string') ? merged.allyRoundKey.trim() : '';
+		merged.allyGuildIds = PmCb.sanitizeAllyGuildIds(parsed && parsed.allyGuildIds);
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
 		merged.guardCenterRings = Boolean(merged.guardCenterRings);
 		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
@@ -184,6 +202,8 @@ PmCb.syncHeldSectorsSeasonBoundary = function (exactEndSec) {
 			volcano_archipelago: [],
 			waterfall_archipelago: []
 		};
+		PmCb.settings.allyGuildIds = [];
+		PmCb.settings.allyRoundKey = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
 		PmCb.settings.holdSeasonEndSec = endSec;
 		PmCb.saveSettings();
 	}
@@ -299,6 +319,9 @@ PmCb.state = {
 	activeMap: 'main',
 	mapId: null,
 	ownParticipantId: null,
+	lastParticipantsRaw: [],
+	cbGuilds: [],
+	allyEditStamp: 0,
 	provinces: {},
 	signals: {},
 	attrition: null,
@@ -419,6 +442,195 @@ PmCb.getCurrentRoundKey = function () {
 	} catch (_) {
 		return PmCb.getTodayDayKey();
 	}
+};
+
+PmCb.isInCbOffSeasonBreak = function () {
+	try {
+		const nowSec = (typeof PmCb.getAccurateNowSec === 'function')
+			? PmCb.getAccurateNowSec()
+			: ((typeof PmCb.getGameNowSec === 'function') ? PmCb.getGameNowSec() : (Date.now() / 1000));
+		let y = 2026, m = 12, d = 31, hr = 12;
+		if (typeof PmCb.getPragueTimeParts === 'function') {
+			const p = PmCb.getPragueTimeParts(nowSec);
+			y = p.year; m = p.month; d = p.day; hr = p.hour;
+		} else {
+			if (!PmCb._roundPartsFmt) {
+				PmCb._roundPartsFmt = new Intl.DateTimeFormat('en-CA', {
+					timeZone: 'Europe/Prague',
+					year: 'numeric',
+					month: '2-digit',
+					day: '2-digit',
+					hour: '2-digit',
+					hourCycle: 'h23'
+				});
+			}
+			const parts = PmCb._roundPartsFmt.formatToParts(new Date(nowSec * 1000));
+			const map = {};
+			for (const pt of parts) map[pt.type] = pt.value;
+			y = Number(map.year) || 2026;
+			m = Number(map.month) || 12;
+			d = Number(map.day) || 31;
+			hr = Number(map.hour) || 0;
+		}
+		const curUtc = Date.UTC(y, m - 1, d);
+		const anchorUtc = Date.UTC(2026, 11, 3);
+		const diffDays = Math.round((curUtc - anchorUtc) / 86400000);
+		const cyc = ((diffDays % 14) + 14) % 14;
+		return (cyc === 0 && hr < 8) || (cyc === 11 && hr >= 8) || cyc >= 12;
+	} catch (_) {
+		return false;
+	}
+};
+
+PmCb.ensureAllyRoundValid = function () {
+	if (!PmCb.settings) return '';
+	const curRk = PmCb.getCurrentRoundKey();
+	const inBreak = PmCb.isInCbOffSeasonBreak() && (!PmCb.state || PmCb.state.activeMap !== 'gg');
+	if (inBreak) {
+		if ((PmCb.settings.allyGuildIds && PmCb.settings.allyGuildIds.length > 0) || PmCb.settings.allyRoundKey) {
+			PmCb.settings.allyGuildIds = [];
+			PmCb.settings.allyRoundKey = '';
+			PmCb.saveSettings();
+		}
+		return curRk;
+	}
+	const prevRk = String(PmCb.settings.allyRoundKey || '').trim();
+	if (prevRk && curRk && prevRk !== curRk) {
+		PmCb.settings.allyGuildIds = [];
+		PmCb.settings.allyRoundKey = curRk;
+		PmCb.saveSettings();
+	} else if (!prevRk && curRk && PmCb.settings.allyGuildIds && PmCb.settings.allyGuildIds.length > 0) {
+		PmCb.settings.allyRoundKey = curRk;
+		PmCb.saveSettings();
+	}
+	return curRk;
+};
+
+PmCb.rebuildCbGuildsIndex = function (rawParticipants) {
+	if (Array.isArray(rawParticipants)) {
+		PmCb.state.lastParticipantsRaw = rawParticipants;
+	}
+	PmCb.ensureAllyRoundValid();
+	const parts = Array.isArray(PmCb.state.lastParticipantsRaw) ? PmCb.state.lastParticipantsRaw : [];
+	const mapId = PmCb.state.mapId;
+	const ownId = PmCb.state.ownParticipantId;
+	const provs = PmCb.state.provinces || {};
+	const out = [];
+
+	for (let idx = 0; idx < parts.length; idx++) {
+		const p = parts[idx];
+		if (!p || typeof p !== 'object') continue;
+		const partId = (p.participantId !== undefined && p.participantId !== null) ? Number(p.participantId) : idx;
+		if (!Number.isFinite(partId)) continue;
+		if (ownId !== null && ownId !== undefined && partId === Number(ownId)) continue;
+
+		const rawClanId = Number(p.clan && p.clan.id);
+		const guildId = (Number.isInteger(rawClanId) && rawClanId > 0) ? rawClanId : (1000000 + Math.max(1, Math.round(partId)));
+		const name = String((p.clan && p.clan.name) || p.name || '').trim() || `Cech #${partId}`;
+
+		let spawnProv = null;
+		for (const pr of Object.values(provs)) {
+			if (pr && pr.isSpawnSpot && Number(pr.ownerId) === partId) {
+				spawnProv = pr;
+				break;
+			}
+		}
+		const spawnMeta = (spawnProv && typeof PmCb.getSectorMeta === 'function')
+			? PmCb.getSectorMeta(mapId, spawnProv.id)
+			: null;
+		const rawConns = (spawnMeta && Array.isArray(spawnMeta.connections)) ? spawnMeta.connections : [];
+		const neighborIds = [];
+		const neighborShorts = [];
+		for (const nid of rawConns) {
+			const nPr = provs[nid];
+			if (nPr && nPr.isSpawnSpot) continue;
+			neighborIds.push(nid);
+			const nMeta = (typeof PmCb.getSectorMeta === 'function') ? PmCb.getSectorMeta(mapId, nid) : null;
+			neighborShorts.push(nMeta ? nMeta.short : ('S' + nid));
+		}
+
+		out.push({
+			guildId,
+			participantId: partId,
+			name,
+			spawnId: spawnProv ? spawnProv.id : null,
+			spawnShort: spawnMeta ? spawnMeta.short : (spawnProv ? String(spawnProv.short || '') : ''),
+			neighborIds,
+			neighborShorts
+		});
+	}
+
+	PmCb.state.cbGuilds = out;
+	if (out.length > 0 && Array.isArray(PmCb.settings.allyGuildIds) && PmCb.settings.allyGuildIds.length > 0) {
+		const validSet = {};
+		for (const g of out) validSet[g.guildId] = true;
+		const filtered = PmCb.settings.allyGuildIds.filter((gid) => Boolean(validSet[gid]));
+		if (filtered.length !== PmCb.settings.allyGuildIds.length) {
+			PmCb.settings.allyGuildIds = filtered;
+			PmCb.saveSettings();
+		}
+	}
+	return out;
+};
+
+PmCb.isAllyGuildSelected = function (guildId) {
+	PmCb.ensureAllyRoundValid();
+	const gid = Number(guildId);
+	return Array.isArray(PmCb.settings.allyGuildIds) && PmCb.settings.allyGuildIds.indexOf(gid) >= 0;
+};
+
+PmCb.setAllyGuilds = function (guildIdsArr, roundKeyOpt, fromBridge) {
+	const curRk = PmCb.ensureAllyRoundValid();
+	if (roundKeyOpt && curRk && String(roundKeyOpt).trim() !== curRk) {
+		return PmCb.settings.allyGuildIds || [];
+	}
+	let clean = PmCb.sanitizeAllyGuildIds(guildIdsArr);
+	if (Array.isArray(PmCb.state.cbGuilds) && PmCb.state.cbGuilds.length > 0) {
+		const validSet = {};
+		for (const g of PmCb.state.cbGuilds) validSet[g.guildId] = true;
+		clean = clean.filter((gid) => Boolean(validSet[gid]));
+	}
+	PmCb.settings.allyGuildIds = clean;
+	PmCb.settings.allyRoundKey = curRk;
+	PmCb.stampCurrentSeasonForHeldSectors();
+	if (!fromBridge) {
+		PmCb.state.allyEditStamp = Date.now();
+	}
+	PmCb.saveSettings();
+	if (typeof PmCb.evaluateAutopilot === 'function') PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (!fromBridge && typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	return clean;
+};
+
+PmCb.toggleAllyGuild = function (guildId) {
+	PmCb.ensureAllyRoundValid();
+	const gid = Number(guildId);
+	if (!Number.isInteger(gid) || gid <= 0) return false;
+	const cur = Array.isArray(PmCb.settings.allyGuildIds) ? PmCb.settings.allyGuildIds.slice() : [];
+	const idx = cur.indexOf(gid);
+	if (idx >= 0) cur.splice(idx, 1);
+	else cur.push(gid);
+	if (typeof PmCb.playTone === 'function') PmCb.playTone('calib');
+	PmCb.setAllyGuilds(cur, '', false);
+	return idx < 0;
+};
+
+PmCb.getAllyProtectedInfo = function (provId, mapId) {
+	PmCb.ensureAllyRoundValid();
+	const sel = PmCb.settings && PmCb.settings.allyGuildIds;
+	if (!Array.isArray(sel) || sel.length === 0) return null;
+	const mId = mapId || (PmCb.state && PmCb.state.mapId);
+	if (mId !== 'volcano_archipelago' && mId !== 'waterfall_archipelago') return null;
+	const pid = Number(provId);
+	if (!Number.isInteger(pid) || pid < 0) return null;
+	const guilds = (PmCb.state && Array.isArray(PmCb.state.cbGuilds)) ? PmCb.state.cbGuilds : [];
+	for (const g of guilds) {
+		if (sel.indexOf(g.guildId) >= 0 && Array.isArray(g.neighborIds) && g.neighborIds.indexOf(pid) >= 0) {
+			return g;
+		}
+	}
+	return null;
 };
 
 PmCb.reconcileTodayFromSeasonFights = function () {

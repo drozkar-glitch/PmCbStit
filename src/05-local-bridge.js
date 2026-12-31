@@ -48,6 +48,7 @@ PmCb.readCurrentBridgeCmd = function () {
 
 PmCb.buildDispecerPayload = function () {
 	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
+	if (typeof PmCb.ensureAllyRoundValid === 'function') PmCb.ensureAllyRoundValid();
 	const st = PmCb.state || {};
 	const cfg = PmCb.settings || {};
 	const cmd = PmCb.readCurrentBridgeCmd();
@@ -144,6 +145,18 @@ PmCb.buildDispecerPayload = function () {
 				const sm = (typeof PmCb.getSectorMeta === 'function') ? PmCb.getSectorMeta(st.mapId, hid) : null;
 				return sm ? sm.short : String(hid);
 			})
+			: [],
+		allyRoundKey: String(cfg.allyRoundKey || ((typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '')),
+		allyGuildIds: Array.isArray(cfg.allyGuildIds) ? cfg.allyGuildIds : [],
+		allyEditStamp: Number(st.allyEditStamp) || 0,
+		cbGuilds: Array.isArray(st.cbGuilds)
+			? st.cbGuilds.map((g) => ({
+				guildId: g.guildId,
+				participantId: g.participantId,
+				name: g.name,
+				spawnShort: g.spawnShort || '',
+				neighborShorts: Array.isArray(g.neighborShorts) ? g.neighborShorts : []
+			}))
 			: [],
 		maxConsecutiveLosses: cfg.maxConsecutiveLosses,
 		fightUnmarked: Boolean(cfg.fightUnmarked),
@@ -284,6 +297,9 @@ PmCb.applyDispecerPatch = function (patch) {
 	}
 	if (typeof patch.toggleHoldSectorId === 'number' && Number.isInteger(patch.toggleHoldSectorId) && typeof PmCb.toggleHeldSector === 'function') {
 		PmCb.toggleHeldSector(patch.toggleHoldSectorId, PmCb.state.mapId);
+	}
+	if (Array.isArray(patch.allyGuildIds) && typeof PmCb.setAllyGuilds === 'function') {
+		PmCb.setAllyGuilds(patch.allyGuildIds, patch.allyRoundKey || '', true);
 	}
 
 	if (typeof patch.fightUnmarked === 'boolean' && patch.fightUnmarked !== Boolean(PmCb.settings.fightUnmarked)) {

@@ -197,16 +197,21 @@ PmCb.getEffectiveStopMargin = function (provId, mapId) {
 	const baseMargin = Math.max(0, Number(PmCb.settings.stopMargin) || 0);
 	const mId = mapId || PmCb.state.mapId;
 	const isManualHeld = typeof PmCb.isSectorHeld === 'function' && PmCb.isSectorHeld(provId, mId);
+	const allyGuild = typeof PmCb.getAllyProtectedInfo === 'function' ? PmCb.getAllyProtectedInfo(provId, mId) : null;
+	const isAllyHeld = Boolean(allyGuild);
 	const isCenterHeld = typeof PmCb.isCenterGuardHoldingNow === 'function' && PmCb.isCenterGuardHoldingNow(provId, mId);
-	const isHeld = isManualHeld || isCenterHeld;
+	const isHeld = isManualHeld || isAllyHeld || isCenterHeld;
 	const holdMargin = isHeld ? Math.max(1, Number(PmCb.settings.holdStopMargin) || 5) : 0;
 	return {
 		isHeld,
 		isManualHeld,
+		isAllyHeld,
+		allyName: allyGuild ? allyGuild.name : '',
 		isCenterHeld,
 		holdMargin,
 		effMargin: Math.max(baseMargin, holdMargin),
-		isCenterReason: !isManualHeld && isCenterHeld && holdMargin >= baseMargin && holdMargin > 0,
+		isAllyReason: !isManualHeld && isAllyHeld && holdMargin >= baseMargin && holdMargin > 0,
+		isCenterReason: !isManualHeld && !isAllyHeld && isCenterHeld && holdMargin >= baseMargin && holdMargin > 0,
 		isHoldReason: isHeld && holdMargin >= baseMargin && holdMargin > 0
 	};
 };
@@ -247,13 +252,15 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 	const prog = PmCb.getOwnProgress(prov);
 	const hm = PmCb.getEffectiveStopMargin(pid, PmCb.state.mapId);
 	if (hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin)) {
-		const tag = hm.isCenterReason ? 'HLIDAM_STRED' : (hm.isHoldReason ? 'DRZIM' : 'REZERVA');
+		const tag = hm.isAllyReason ? 'SPOJENEC' : (hm.isCenterReason ? 'HLIDAM_STRED' : (hm.isHoldReason ? 'DRZIM' : 'REZERVA'));
 		return {
 			ok: false,
 			code: `${tag}_${prog.progress}_${prog.maxProgress}`,
 			unlocked: true,
 			isHeld: hm.isHeld,
 			isManualHeld: hm.isManualHeld,
+			isAllyHeld: hm.isAllyHeld,
+			allyName: hm.allyName,
 			isCenterHeld: hm.isCenterHeld,
 			atHoldCap: true,
 			prov,
@@ -315,6 +322,8 @@ PmCb.getWatchedTargets = function () {
 			isFocus: sig === 'focus',
 			isHeld: hm.isHeld,
 			isManualHeld: hm.isManualHeld,
+			isAllyHeld: hm.isAllyHeld,
+			allyName: hm.allyName,
 			isCenterHeld: hm.isCenterHeld,
 			atHoldCap: atHoldCap,
 			adjacent: adj,
@@ -882,9 +891,11 @@ PmCb.evaluateAutopilot = function () {
 				const p = check.prov;
 				const pr = check.prog;
 				const hmNow = PmCb.getEffectiveStopMargin(p.id, PmCb.state.mapId);
-				const holdNote = (hmNow.isCenterHeld && !hmNow.isManualHeld)
-					? ` [🛡️-${hmNow.holdMargin}]`
-					: (hmNow.isHeld ? ` [✋-${hmNow.holdMargin}]` : '');
+				const holdNote = hmNow.isManualHeld
+					? ` [✋-${hmNow.holdMargin}]`
+					: (hmNow.isAllyHeld
+						? ` [🤝-${hmNow.holdMargin}]`
+						: (hmNow.isCenterHeld ? ` [🛡️-${hmNow.holdMargin}]` : ''));
 				const progTxt = pr.maxProgress > 0 ? ` (${pr.progress}/${pr.maxProgress}${holdNote})` : holdNote;
 				const attLabel = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
 				const icon = (curSig === 'focus') ? '🎯' : '⚔️';
@@ -1013,14 +1024,27 @@ PmCb.evaluateAutopilot = function () {
 		t.unlocked &&
 		t.adjacent &&
 		t.atHoldCap &&
-		(String(t.reason || '').indexOf('DRZIM_') === 0 || String(t.reason || '').indexOf('HLIDAM_STRED_') === 0)
+		(
+			String(t.reason || '').indexOf('DRZIM_') === 0 ||
+			String(t.reason || '').indexOf('SPOJENEC_') === 0 ||
+			String(t.reason || '').indexOf('HLIDAM_STRED_') === 0
+		)
 	);
 	if (heldPaused) {
-		const isCenterGuard = String(heldPaused.reason || '').indexOf('HLIDAM_STRED_') === 0;
-		PmCb.state.statusText = isCenterGuard
-			? `🛡️ Hlídám střed (1–2): ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — zavřu, jakmile soupeř vezme okolí`
-			: `✋ Držím před koncem: ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — čekám na další sektor`;
-		PmCb.setTitleCommand(`WAIT:${isCenterGuard ? 'HLIDAM' : 'DRZIM'}_${heldPaused.short}`);
+		const rStr = String(heldPaused.reason || '');
+		const isAllyHold = rStr.indexOf('SPOJENEC_') === 0;
+		const isCenterGuard = rStr.indexOf('HLIDAM_STRED_') === 0;
+		if (isAllyHold) {
+			const allyPart = heldPaused.allyName ? ` (${heldPaused.allyName})` : '';
+			PmCb.state.statusText = `🤝 Spojenec${allyPart}: nezavírám okolí domečku ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress})`;
+			PmCb.setTitleCommand(`WAIT:SPOJENEC_${heldPaused.short}`);
+		} else if (isCenterGuard) {
+			PmCb.state.statusText = `🛡️ Hlídám střed (1–2): ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — zavřu, jakmile soupeř vezme okolí`;
+			PmCb.setTitleCommand(`WAIT:HLIDAM_${heldPaused.short}`);
+		} else {
+			PmCb.state.statusText = `✋ Držím před koncem: ${heldPaused.short} (${heldPaused.progress}/${heldPaused.maxProgress}) — čekám na další sektor`;
+			PmCb.setTitleCommand(`WAIT:DRZIM_${heldPaused.short}`);
+		}
 		return;
 	}
 

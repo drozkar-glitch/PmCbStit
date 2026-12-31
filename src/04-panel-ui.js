@@ -550,16 +550,20 @@ PmCb.renderPanel = function (forceRebuild) {
 	const effHoldMapId = (typeof PmCb.getEffectiveHoldMapId === 'function') ? PmCb.getEffectiveHoldMapId(mapId) : (mapId || 'volcano_archipelago');
 	const heldIds = (typeof PmCb.getHeldSectorIds === 'function') ? PmCb.getHeldSectorIds(effHoldMapId) : [];
 	const holdMarginVal = Math.max(1, Number(PmCb.settings.holdStopMargin) || 5);
+	if (typeof PmCb.ensureAllyRoundValid === 'function') PmCb.ensureAllyRoundValid();
+	const cbGuilds = Array.isArray(PmCb.state.cbGuilds) ? PmCb.state.cbGuilds : [];
+	const allyGuildIds = Array.isArray(PmCb.settings.allyGuildIds) ? PmCb.settings.allyGuildIds : [];
 
 	const structSig = JSON.stringify({
 		w: wiz.active ? wiz.step : 0, wErr: wiz.errorMsg || '',
 		p1: wiz.p1Id, p2: wiz.p2Id, p3: wiz.p3Id, p4: wiz.p4Id, p5: wiz.p5Id, p6: wiz.p6Id,
 		m: mapId, hm: effHoldMapId, hIds: heldIds, hM: holdMarginVal,
+		alG: cbGuilds.map((g) => `${g.guildId}:${g.spawnShort}`), alSel: allyGuildIds,
 		c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
 		unl: unl, ao: allOpen, gc: guardCenter, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
 		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
-		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
+		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isAllyHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
 	});
 
 	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
@@ -645,7 +649,7 @@ PmCb.renderPanel = function (forceRebuild) {
 			const pCls = unl ? 'inf' : (t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err'));
 			const timeOrProg = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
 			const icon = t.isFocus ? '🎯' : '⚔️';
-			const holdBadge = t.isManualHeld ? ' ✋' : (t.isCenterHeld ? ' 🛡️' : '');
+			const holdBadge = t.isManualHeld ? ' ✋' : (t.isAllyHeld ? ' 🤝' : (t.isCenterHeld ? ' 🛡️' : ''));
 			const rowCls = `pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}${t.isHeld ? ' held' : ''}`;
 			const holdBtnCls = `pmcb-icon-btn pmcb-hold-btn${t.isManualHeld ? ' held-on' : ''}`;
 			const holdBtnTitle = t.isManualHeld
@@ -686,6 +690,16 @@ PmCb.renderPanel = function (forceRebuild) {
 	const holdMapSwitchHtml = !mapId
 		? `<button class="pmcb-btn-sec" id="pmcb-btn-hold-map" style="padding:1px 6px;font-size:10.5px;" title="Přepnout mapu pro předběžný výběr sektorů">${effHoldMapId === 'waterfall_archipelago' ? 'Vodopád ⇄' : 'Sopka ⇄'}</button>`
 		: '';
+	const allyChipsHtml = cbGuilds.length === 0
+		? `<div class="pmcb-sub">Cechy se načtou po vstupu do mapy CB (platí jen pro toto kolo CB).</div>`
+		: `<div class="pmcb-hold-chips">${cbGuilds.map((g) => {
+			const isAl = allyGuildIds.indexOf(g.guildId) >= 0;
+			const nTxt = (Array.isArray(g.neighborShorts) && g.neighborShorts.length > 0) ? ` (${g.neighborShorts.join(', ')})` : '';
+			const activeStyle = isAl
+				? 'border-color:#10b981;background:rgba(16,185,129,0.24);color:#d1fae5;cursor:pointer;'
+				: 'opacity:0.82;cursor:pointer;';
+			return `<button type="button" class="pmcb-hold-chip pmcb-ally-btn" data-gid="${g.guildId}" style="${activeStyle}" title="Nezavírat okolí domečku ${g.spawnShort || ''} cechu ${g.name}${nTxt} (jen toto kolo CB)">${isAl ? '🤝 ' : '⚪ '}${g.name}${nTxt}</button>`;
+		}).join('')}</div>`;
 
 	const campStyle = autoCamps ? 'border-color:#f59e0b;color:#fde68a;background:rgba(217,119,6,0.22);' : '';
 	const campModeShort = campMode === 'vp'
@@ -735,6 +749,10 @@ PmCb.renderPanel = function (forceRebuild) {
 			<div class="pmcb-row${dimCls}"><span>Stop při oslabení:</span><input type="number" class="pmcb-input" id="pmcb-in-att" min="1" max="5000" step="5" value="${PmCb.settings.maxAttrition}"></div>
 			<div class="pmcb-row"><span>Rezerva před zavřením (vše):</span><input type="number" class="pmcb-input" id="pmcb-in-margin" min="0" max="50" step="1" value="${PmCb.settings.stopMargin}"></div>
 			<div class="pmcb-row"><span>Stop po prohrách v řadě:</span><input type="number" class="pmcb-input" id="pmcb-in-loss" min="1" max="15" step="1" value="${PmCb.settings.maxConsecutiveLosses}"></div>
+		</div>
+		<div class="pmcb-card">
+			<div class="pmcb-row"><span title="Zaškrtni spojenecký cech — autopilot nebude zavírat sektory přímo kolem jeho základního domečku (samo skončí s koncem kola CB)"><b>🤝 Spojenci v tomto CB (okolí domečku):</b></span></div>
+			${allyChipsHtml}
 		</div>
 		<div class="pmcb-card">
 			<div class="pmcb-row">
@@ -865,6 +883,14 @@ PmCb.renderPanel = function (forceRebuild) {
 		b.onclick = () => {
 			PmCb.touchPanelActivity(false);
 			PmCb.removeHeldSector(Number(b.dataset.id) || 0, effHoldMapId);
+		};
+	});
+	body.querySelectorAll('.pmcb-ally-btn').forEach((b) => {
+		b.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.toggleAllyGuild === 'function') {
+				PmCb.toggleAllyGuild(Number(b.dataset.gid) || 0);
+			}
 		};
 	});
 	body.querySelectorAll('.pmcb-hold-btn').forEach((b) => {
