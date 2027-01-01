@@ -9,6 +9,7 @@ PmCb.ENEMY_RACE_ACTIVE_MS = 18000;
 PmCb.ENEMY_RACE_STRONG_MS = 15000;
 PmCb.ENEMY_RACE_STRONG_MIN_HITS = 2;
 PmCb.SIGNAL_TASK_WINDOW_MS = 7500;
+PmCb.MAX_AUTO_MARK_AHEAD = 4;
 
 PmCb.ensureAutoMarkContainers = function () {
 	const st = PmCb.state;
@@ -424,6 +425,55 @@ PmCb.getAutoSignalTask = function (nowMs) {
 	const markCands = [];
 	let holdMapDirty = false;
 
+	const maxAhead = Math.max(1, Number(PmCb.MAX_AUTO_MARK_AHEAD) || 4);
+	const aheadWindowPool = [];
+	if (wantAutoMark20) {
+		for (const prov of Object.values(st.provinces || {})) {
+			if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
+			const pid = prov.id;
+			const sig = st.signals[pid] || '';
+			if (sig === 'ignore') continue;
+			if (!PmCb.isAdjacentToOwn(pid)) continue;
+
+			const pen = (typeof prov.gainAttritionChance === 'number') ? prov.gainAttritionChance : 100;
+			const hm = (typeof PmCb.getEffectiveStopMargin === 'function')
+				? PmCb.getEffectiveStopMargin(pid, mapId)
+				: { isAllyHeld: false, isManualHeld: false, isCenterHeld: false, effMargin: 0 };
+			const prog = (typeof PmCb.getOwnProgress === 'function') ? PmCb.getOwnProgress(prov) : { progress: 0, maxProgress: 0 };
+			const atHoldCap = Boolean(hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin));
+			if (hm.isAllyHeld || hm.isManualHeld || atHoldCap) continue;
+
+			const unlocked = !prov.lockedUntil || prov.lockedUntil <= (nowSec + earlySec);
+			const remSec = prov.lockedUntil ? Math.max(0, prov.lockedUntil - nowSec) : 0;
+			const progRatio = prog.maxProgress > 0 ? (prog.progress / prog.maxProgress) : 0;
+
+			if (sig === 'focus') {
+				const tracked20 = (st.autoMarked20Pids[pid] === prov.ownerId) || (st.knownAdj20Pids[pid] === prov.ownerId);
+				if (tracked20 && pen > 20) continue;
+				aheadWindowPool.push({ pid, unlocked, remainingSec: remSec, progRatio, hasFocus: true });
+			} else if (!sig) {
+				if (pen > 20) continue;
+				if (st.officerBlockedMarkPids[pid] === prov.ownerId) continue;
+				const skipTs = st.skipUntil ? (Number(st.skipUntil[pid]) || 0) : 0;
+				if (skipTs > tNow) continue;
+				const posChk = PmCb.resolveSectorScreenTarget(mapId, pid);
+				if (!posChk || !posChk.ok || !posChk.safe) continue;
+				aheadWindowPool.push({ pid, unlocked, remainingSec: remSec, progRatio, hasFocus: false });
+			}
+		}
+		aheadWindowPool.sort((a, b) => {
+			if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
+			if (!a.unlocked && !b.unlocked && a.remainingSec !== b.remainingSec) return a.remainingSec - b.remainingSec;
+			if (a.unlocked && b.unlocked && a.progRatio !== b.progRatio) return b.progRatio - a.progRatio;
+			if (a.hasFocus !== b.hasFocus) return a.hasFocus ? -1 : 1;
+			return a.pid - b.pid;
+		});
+	}
+	const allowedAheadSet = {};
+	for (let i = 0; i < Math.min(maxAhead, aheadWindowPool.length); i++) {
+		allowedAheadSet[aheadWindowPool[i].pid] = true;
+	}
+
 	for (const prov of Object.values(st.provinces || {})) {
 		if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
 		const pid = prov.id;
@@ -501,16 +551,20 @@ PmCb.getAutoSignalTask = function (nowMs) {
 		if (!wantAutoMark20) continue;
 
 		if (sig === 'focus') {
-			const tracked20 = (st.autoMarked20Pids[pid] === prov.ownerId) || (st.knownAdj20Pids[pid] === prov.ownerId);
+			const isAutoMarkedHere = (st.autoMarked20Pids[pid] === prov.ownerId);
+			const tracked20 = isAutoMarkedHere || (st.knownAdj20Pids[pid] === prov.ownerId);
 			const lostAccess = !adj;
 			const penaltyRose = tracked20 && pen > 20;
-			const protectedHold = (st.autoMarked20Pids[pid] === prov.ownerId) && (hm.isAllyHeld || hm.isManualHeld);
-			if (lostAccess || penaltyRose || protectedHold) {
+			const protectedHold = isAutoMarkedHere && (hm.isAllyHeld || hm.isManualHeld);
+			const exceededAheadLimit = isAutoMarkedHere && !allowedAheadSet[pid];
+			if (lostAccess || penaltyRose || protectedHold || exceededAheadLimit) {
 				const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
 				if (pos && pos.ok && pos.safe) {
 					const why = lostAccess
 						? 'ztracen přístup'
-						: (penaltyRose ? `postih stoupl na ${pen}%` : 'chráněný sektor');
+						: (penaltyRose
+							? `postih stoupl na ${pen}%`
+							: (protectedHold ? 'chráněný sektor' : `nad limit ${maxAhead} nejdřívějších`));
 					unmarkCands.push({
 						mode: 'UNMARK',
 						pid,
@@ -518,6 +572,7 @@ PmCb.getAutoSignalTask = function (nowMs) {
 						penalty: pen,
 						unlocked,
 						remainingSec: remSec,
+						isExcessOnly: Boolean(exceededAheadLimit && !lostAccess && !penaltyRose && !protectedHold),
 						why,
 						pos
 					});
@@ -527,6 +582,7 @@ PmCb.getAutoSignalTask = function (nowMs) {
 		}
 
 		if (!sig) {
+			if (!allowedAheadSet[pid]) continue;
 			if (!adj || pen > 20) continue;
 			if (st.officerBlockedMarkPids[pid] === prov.ownerId) continue;
 			const skipTs = st.skipUntil ? (Number(st.skipUntil[pid]) || 0) : 0;
@@ -566,6 +622,8 @@ PmCb.getAutoSignalTask = function (nowMs) {
 
 	if (unmarkCands.length > 0) {
 		unmarkCands.sort((a, b) => {
+			if (a.isExcessOnly !== b.isExcessOnly) return a.isExcessOnly ? 1 : -1;
+			if (a.isExcessOnly && b.isExcessOnly && a.remainingSec !== b.remainingSec) return b.remainingSec - a.remainingSec;
 			if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
 			return a.pid - b.pid;
 		});

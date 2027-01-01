@@ -737,8 +737,8 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-mode${guardCenter ? ' active' : ''}" id="pmcb-btn-guard-center" title="V oblastech 1 a 2 (užší střed) nezavře sektor, pokud už je celé jeho okolí naše — jakmile soupeř zabere sousední sektor, okamžitě tento sektor doklepne a zavře">
 			${guardCenter ? '🛡️ Střed 1–2: HLÍDAT (zavře po útoku soupeře vedle)' : '🛡️ Střed 1–2: NEHLÍDAT (zavírá normálně)'}
 		</button>
-		<button class="pmcb-btn pmcb-btn-mode${autoMark20 ? ' active' : ''}" id="pmcb-btn-mark20" title="Automaticky dává terč 🎯 výhradně na sousední 20% sektory (nikdy nepřepíše stopku 🖐️ jiného velitele) a sám ho sundá, pokud nás soupeř odřízne nebo postih stoupne nad 20 %">
-			${autoMark20 ? '🎯 Značit 20% sektory: ZAPNUTO (+ auto-odznačení)' : '🎯 Značit 20% sektory: VYPNUTO'}
+		<button class="pmcb-btn pmcb-btn-mode${autoMark20 ? ' active' : ''}" id="pmcb-btn-mark20" title="Automaticky dává terč 🎯 výhradně na sousední 20% sektory (max. 4 nejdřívější sektory dopředu; nikdy nepřepíše stopku 🖐️ jiného velitele) a sám ho sundá při odříznutí nebo zvýšení postihu nad 20 %">
+			${autoMark20 ? '🎯 Značit 20% (max 4 dopředu): ZAPNUTO' : '🎯 Značit 20% sektory: VYPNUTO'}
 		</button>
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
