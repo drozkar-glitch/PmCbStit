@@ -6,6 +6,7 @@
 	if (globalThis.__PM_CB_STIT_LOADED__) return;
 	globalThis.__PM_CB_STIT_LOADED__ = true;
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.VERSION = '1.3.1';
@@ -1109,6 +1110,7 @@ PmCb.injectStyles = function () {
 	document.head.appendChild(style);
 };
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.MAP_LABELS = {
@@ -1587,6 +1589,7 @@ PmCb.resolveSectorScreenTarget = function (mapId, provId) {
 		candidates
 	};
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -3195,6 +3198,7 @@ PmCb.attachProxyHooks = function () {
 	return true;
 };
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.UNLOCK_EARLY_MS = 220;
@@ -4263,6 +4267,7 @@ PmCb.evaluateAutopilot = function () {
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.CAMP_MIN_TREASURY_DEFAULT = 80000;
@@ -4773,6 +4778,7 @@ PmCb.computeCampPlanForProvince = function (pid) {
 		reason
 	};
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -5714,6 +5720,7 @@ if (document.readyState === 'loading') {
 	PmCb.boot();
 }
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.suppressHammerBoxesUntilMs = Number(PmCb.suppressHammerBoxesUntilMs) || 0;
@@ -5828,6 +5835,7 @@ PmCb.onGbgStatePacketGuard = function (dto) {
 		}, 980);
 	}
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
