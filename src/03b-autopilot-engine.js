@@ -714,6 +714,9 @@ PmCb.startNextCampBuild = function (cand, nowMs, prefixTxt) {
 };
 
 PmCb.evaluateAutopilot = function () {
+	if (PmCb.state.activeMap === 'gg' && typeof PmCb.disarmHammerBoxSuppression === 'function') {
+		PmCb.disarmHammerBoxSuppression();
+	}
 	if (PmCb.state.calibWizard.active) return;
 
 	const nowMs = Date.now();
@@ -758,9 +761,6 @@ PmCb.evaluateAutopilot = function () {
 			);
 			const urgentTarget = readyInCity || soonInCity;
 			if (urgentTarget) {
-				if (typeof PmCb.closeBlockingHammerBoxes === 'function') {
-					PmCb.closeBlockingHammerBoxes();
-				}
 				PmCb.state.statusText = readyInCity
 					? `⚔️ Terč ${urgentTarget.short} je otevřený — přepínám z města do mapy CB...`
 					: `⚡ Terč ${urgentTarget.short} za ${Math.ceil(urgentTarget.remainingSec)}s — přepínám z města do mapy CB...`;
@@ -777,6 +777,10 @@ PmCb.evaluateAutopilot = function () {
 		PmCb.state.statusText = 'Čekám na otevření mapy Cechovních bitev...';
 		PmCb.setTitleCommand('WAIT:MIMO_CB');
 		return;
+	}
+
+	if (typeof PmCb.disarmHammerBoxSuppression === 'function') {
+		PmCb.disarmHammerBoxSuppression();
 	}
 
 	if (!PmCb.settings.ignoreLimits && PmCb.state.attrition === null) {

@@ -197,12 +197,22 @@ PmCb.applyDispecerPatch = function (patch) {
 	const hasNewFhStamp = typeof patch.closeFhStamp === 'number' &&
 		Number.isFinite(patch.closeFhStamp) &&
 		patch.closeFhStamp > (PmCb._lastCloseFhStamp || 0);
+	const hasFhDisarm = typeof patch.suppressFhBoxesSec === 'number' &&
+		Number.isFinite(patch.suppressFhBoxesSec) &&
+		patch.suppressFhBoxesSec <= 0;
 	const hasFhSuppress = typeof patch.suppressFhBoxesSec === 'number' &&
 		Number.isFinite(patch.suppressFhBoxesSec) &&
 		patch.suppressFhBoxesSec > 0;
-	if (hasNewFhStamp || hasFhSuppress) {
+	if (hasFhDisarm) {
+		if (hasNewFhStamp) {
+			PmCb._lastCloseFhStamp = patch.closeFhStamp;
+		}
+		if (typeof PmCb.disarmHammerBoxSuppression === 'function') {
+			PmCb.disarmHammerBoxSuppression();
+		}
+	} else if (hasNewFhStamp || hasFhSuppress) {
 		if (typeof PmCb.armHammerBoxSuppression === 'function') {
-			PmCb.armHammerBoxSuppression(hasFhSuppress ? patch.suppressFhBoxesSec : 15, hasNewFhStamp ? patch.closeFhStamp : 0);
+			PmCb.armHammerBoxSuppression(hasFhSuppress ? patch.suppressFhBoxesSec : 7, hasNewFhStamp ? patch.closeFhStamp : 0);
 		} else if (typeof PmCb.closeBlockingHammerBoxes === 'function') {
 			PmCb.closeBlockingHammerBoxes();
 		}

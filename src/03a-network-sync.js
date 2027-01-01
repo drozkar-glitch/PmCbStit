@@ -816,6 +816,9 @@ PmCb.ingestBattleground = function (bg) {
 	const mapId = bg.map.id || PmCb.state.mapId;
 	PmCb.state.mapId = mapId;
 	PmCb.state.activeMap = 'gg';
+	if (typeof PmCb.disarmHammerBoxSuppression === 'function') {
+		PmCb.disarmHammerBoxSuppression();
+	}
 
 	const fh = (typeof FH !== 'undefined') ? FH : window.FH;
 	let ownPid = bg.currentParticipantId ?? bg.currentParticipant?.participantId;
@@ -1377,6 +1380,9 @@ PmCb.attachProxyHooks = function () {
 
 	fh.proxy.addCustomHandler('ActiveMapUpdated', () => {
 		PmCb.state.activeMap = fh.ActiveMap || 'main';
+		if (PmCb.state.activeMap === 'gg' && typeof PmCb.disarmHammerBoxSuppression === 'function') {
+			PmCb.disarmHammerBoxSuppression();
+		}
 		if (PmCb.state.activeMap !== 'gg') {
 			PmCb.state.phase = 'IDLE';
 			PmCb.state.activeTargetId = null;

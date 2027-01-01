@@ -8,7 +8,19 @@ PmCb._lastCloseFhStamp = Number(PmCb._lastCloseFhStamp) || 0;
 PmCb._hammerBoxGuardTimer = PmCb._hammerBoxGuardTimer || null;
 
 PmCb.isHammerBoxSuppressionActive = function () {
+	if (PmCb.state && PmCb.state.activeMap === 'gg') {
+		PmCb.suppressHammerBoxesUntilMs = 0;
+		return false;
+	}
 	return Date.now() < (Number(PmCb.suppressHammerBoxesUntilMs) || 0);
+};
+
+PmCb.disarmHammerBoxSuppression = function () {
+	PmCb.suppressHammerBoxesUntilMs = 0;
+	if (PmCb._hammerBoxGuardTimer) {
+		clearInterval(PmCb._hammerBoxGuardTimer);
+		PmCb._hammerBoxGuardTimer = null;
+	}
 };
 
 PmCb.cancelHammerGbgRankingTimer = function () {
@@ -72,18 +84,23 @@ PmCb.armHammerBoxSuppression = function (durationSec, stamp) {
 	if (numStamp > (PmCb._lastCloseFhStamp || 0)) {
 		PmCb._lastCloseFhStamp = numStamp;
 	}
-	const sec = Math.max(3, Math.min(900, Number(durationSec) || 20));
-	const targetUntil = Date.now() + sec * 1000;
-	if (targetUntil > (Number(PmCb.suppressHammerBoxesUntilMs) || 0)) {
-		PmCb.suppressHammerBoxesUntilMs = targetUntil;
+	const rawSec = Number(durationSec);
+	if (Number.isFinite(rawSec) && rawSec <= 0) {
+		PmCb.disarmHammerBoxSuppression();
+		return;
 	}
+	if (PmCb.state && PmCb.state.activeMap === 'gg') {
+		PmCb.disarmHammerBoxSuppression();
+		return;
+	}
+	const sec = Math.max(2, Math.min(25, Number.isFinite(rawSec) ? rawSec : 7));
+	PmCb.suppressHammerBoxesUntilMs = Date.now() + sec * 1000;
 	PmCb.closeBlockingHammerBoxes();
 
 	if (!PmCb._hammerBoxGuardTimer) {
 		PmCb._hammerBoxGuardTimer = setInterval(() => {
 			if (!PmCb.isHammerBoxSuppressionActive()) {
-				clearInterval(PmCb._hammerBoxGuardTimer);
-				PmCb._hammerBoxGuardTimer = null;
+				PmCb.disarmHammerBoxSuppression();
 				return;
 			}
 			PmCb.cancelHammerGbgRankingTimer();

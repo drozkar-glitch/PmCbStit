@@ -6,6 +6,7 @@
 	if (globalThis.__PM_CB_STIT_LOADED__) return;
 	globalThis.__PM_CB_STIT_LOADED__ = true;
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.VERSION = '1.3.1';
@@ -1109,6 +1110,7 @@ PmCb.injectStyles = function () {
 	document.head.appendChild(style);
 };
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.MAP_LABELS = {
@@ -1587,6 +1589,7 @@ PmCb.resolveSectorScreenTarget = function (mapId, provId) {
 		candidates
 	};
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -2403,6 +2406,9 @@ PmCb.ingestBattleground = function (bg) {
 	const mapId = bg.map.id || PmCb.state.mapId;
 	PmCb.state.mapId = mapId;
 	PmCb.state.activeMap = 'gg';
+	if (typeof PmCb.disarmHammerBoxSuppression === 'function') {
+		PmCb.disarmHammerBoxSuppression();
+	}
 
 	const fh = (typeof FH !== 'undefined') ? FH : window.FH;
 	let ownPid = bg.currentParticipantId ?? bg.currentParticipant?.participantId;
@@ -2964,6 +2970,9 @@ PmCb.attachProxyHooks = function () {
 
 	fh.proxy.addCustomHandler('ActiveMapUpdated', () => {
 		PmCb.state.activeMap = fh.ActiveMap || 'main';
+		if (PmCb.state.activeMap === 'gg' && typeof PmCb.disarmHammerBoxSuppression === 'function') {
+			PmCb.disarmHammerBoxSuppression();
+		}
 		if (PmCb.state.activeMap !== 'gg') {
 			PmCb.state.phase = 'IDLE';
 			PmCb.state.activeTargetId = null;
@@ -3194,6 +3203,7 @@ PmCb.attachProxyHooks = function () {
 	PmCb.syncFromForgeHammerGlobals();
 	return true;
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -3908,6 +3918,9 @@ PmCb.startNextCampBuild = function (cand, nowMs, prefixTxt) {
 };
 
 PmCb.evaluateAutopilot = function () {
+	if (PmCb.state.activeMap === 'gg' && typeof PmCb.disarmHammerBoxSuppression === 'function') {
+		PmCb.disarmHammerBoxSuppression();
+	}
 	if (PmCb.state.calibWizard.active) return;
 
 	const nowMs = Date.now();
@@ -3952,9 +3965,6 @@ PmCb.evaluateAutopilot = function () {
 			);
 			const urgentTarget = readyInCity || soonInCity;
 			if (urgentTarget) {
-				if (typeof PmCb.closeBlockingHammerBoxes === 'function') {
-					PmCb.closeBlockingHammerBoxes();
-				}
 				PmCb.state.statusText = readyInCity
 					? `⚔️ Terč ${urgentTarget.short} je otevřený — přepínám z města do mapy CB...`
 					: `⚡ Terč ${urgentTarget.short} za ${Math.ceil(urgentTarget.remainingSec)}s — přepínám z města do mapy CB...`;
@@ -3971,6 +3981,10 @@ PmCb.evaluateAutopilot = function () {
 		PmCb.state.statusText = 'Čekám na otevření mapy Cechovních bitev...';
 		PmCb.setTitleCommand('WAIT:MIMO_CB');
 		return;
+	}
+
+	if (typeof PmCb.disarmHammerBoxSuppression === 'function') {
+		PmCb.disarmHammerBoxSuppression();
 	}
 
 	if (!PmCb.settings.ignoreLimits && PmCb.state.attrition === null) {
@@ -4262,6 +4276,7 @@ PmCb.evaluateAutopilot = function () {
 			: `🔍 Hlídám terče 🎯 do ${PmCb.settings.maxPenalty}%${campTag} — nebo otevři Útok ručně`);
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -4773,6 +4788,7 @@ PmCb.computeCampPlanForProvince = function (pid) {
 		reason
 	};
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -5714,6 +5730,7 @@ if (document.readyState === 'loading') {
 	PmCb.boot();
 }
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.suppressHammerBoxesUntilMs = Number(PmCb.suppressHammerBoxesUntilMs) || 0;
@@ -5721,7 +5738,19 @@ PmCb._lastCloseFhStamp = Number(PmCb._lastCloseFhStamp) || 0;
 PmCb._hammerBoxGuardTimer = PmCb._hammerBoxGuardTimer || null;
 
 PmCb.isHammerBoxSuppressionActive = function () {
+	if (PmCb.state && PmCb.state.activeMap === 'gg') {
+		PmCb.suppressHammerBoxesUntilMs = 0;
+		return false;
+	}
 	return Date.now() < (Number(PmCb.suppressHammerBoxesUntilMs) || 0);
+};
+
+PmCb.disarmHammerBoxSuppression = function () {
+	PmCb.suppressHammerBoxesUntilMs = 0;
+	if (PmCb._hammerBoxGuardTimer) {
+		clearInterval(PmCb._hammerBoxGuardTimer);
+		PmCb._hammerBoxGuardTimer = null;
+	}
 };
 
 PmCb.cancelHammerGbgRankingTimer = function () {
@@ -5785,18 +5814,23 @@ PmCb.armHammerBoxSuppression = function (durationSec, stamp) {
 	if (numStamp > (PmCb._lastCloseFhStamp || 0)) {
 		PmCb._lastCloseFhStamp = numStamp;
 	}
-	const sec = Math.max(3, Math.min(900, Number(durationSec) || 20));
-	const targetUntil = Date.now() + sec * 1000;
-	if (targetUntil > (Number(PmCb.suppressHammerBoxesUntilMs) || 0)) {
-		PmCb.suppressHammerBoxesUntilMs = targetUntil;
+	const rawSec = Number(durationSec);
+	if (Number.isFinite(rawSec) && rawSec <= 0) {
+		PmCb.disarmHammerBoxSuppression();
+		return;
 	}
+	if (PmCb.state && PmCb.state.activeMap === 'gg') {
+		PmCb.disarmHammerBoxSuppression();
+		return;
+	}
+	const sec = Math.max(2, Math.min(25, Number.isFinite(rawSec) ? rawSec : 7));
+	PmCb.suppressHammerBoxesUntilMs = Date.now() + sec * 1000;
 	PmCb.closeBlockingHammerBoxes();
 
 	if (!PmCb._hammerBoxGuardTimer) {
 		PmCb._hammerBoxGuardTimer = setInterval(() => {
 			if (!PmCb.isHammerBoxSuppressionActive()) {
-				clearInterval(PmCb._hammerBoxGuardTimer);
-				PmCb._hammerBoxGuardTimer = null;
+				PmCb.disarmHammerBoxSuppression();
 				return;
 			}
 			PmCb.cancelHammerGbgRankingTimer();
@@ -5828,6 +5862,7 @@ PmCb.onGbgStatePacketGuard = function (dto) {
 		}, 980);
 	}
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -6025,12 +6060,22 @@ PmCb.applyDispecerPatch = function (patch) {
 	const hasNewFhStamp = typeof patch.closeFhStamp === 'number' &&
 		Number.isFinite(patch.closeFhStamp) &&
 		patch.closeFhStamp > (PmCb._lastCloseFhStamp || 0);
+	const hasFhDisarm = typeof patch.suppressFhBoxesSec === 'number' &&
+		Number.isFinite(patch.suppressFhBoxesSec) &&
+		patch.suppressFhBoxesSec <= 0;
 	const hasFhSuppress = typeof patch.suppressFhBoxesSec === 'number' &&
 		Number.isFinite(patch.suppressFhBoxesSec) &&
 		patch.suppressFhBoxesSec > 0;
-	if (hasNewFhStamp || hasFhSuppress) {
+	if (hasFhDisarm) {
+		if (hasNewFhStamp) {
+			PmCb._lastCloseFhStamp = patch.closeFhStamp;
+		}
+		if (typeof PmCb.disarmHammerBoxSuppression === 'function') {
+			PmCb.disarmHammerBoxSuppression();
+		}
+	} else if (hasNewFhStamp || hasFhSuppress) {
 		if (typeof PmCb.armHammerBoxSuppression === 'function') {
-			PmCb.armHammerBoxSuppression(hasFhSuppress ? patch.suppressFhBoxesSec : 15, hasNewFhStamp ? patch.closeFhStamp : 0);
+			PmCb.armHammerBoxSuppression(hasFhSuppress ? patch.suppressFhBoxesSec : 7, hasNewFhStamp ? patch.closeFhStamp : 0);
 		} else if (typeof PmCb.closeBlockingHammerBoxes === 'function') {
 			PmCb.closeBlockingHammerBoxes();
 		}
