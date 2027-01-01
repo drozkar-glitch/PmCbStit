@@ -504,7 +504,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	if (sndBtn) sndBtn.textContent = PmCb.settings.soundEnabled ? '🔊' : '🔇';
 	if (minBtn) minBtn.textContent = PmCb.settings.panelMinimized ? '▢' : '—';
 
-	const isActivePhase = (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'PREP' || PmCb.state.phase === 'BUILD');
+	const isActivePhase = (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'PREP' || PmCb.state.phase === 'BUILD' || PmCb.state.phase === 'SIGNAL');
 	let dotCls = 'pmcb-dot';
 	if (PmCb.state.phase === 'STOPPED') dotCls += ' err';
 	else if (PmCb.state.armed && PmCb.settings.ignoreLimits && isActivePhase) dotCls += ' inf';
@@ -540,6 +540,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	const unl = PmCb.settings.ignoreLimits;
 	const allOpen = PmCb.settings.fightUnmarked;
 	const guardCenter = Boolean(PmCb.settings.guardCenterRings);
+	const autoMark20 = Boolean(PmCb.settings.autoMarkTarget20);
 	const autoCamps = Boolean(PmCb.settings.autoBuildCamps);
 	const campMode = (typeof PmCb.normalizeCampBuildMode === 'function')
 		? PmCb.normalizeCampBuildMode(PmCb.settings.campBuildMode)
@@ -561,9 +562,9 @@ PmCb.renderPanel = function (forceRebuild) {
 		alG: cbGuilds.map((g) => `${g.guildId}:${g.spawnShort}`), alSel: allyGuildIds,
 		c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, gc: guardCenter, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
+		unl: unl, ao: allOpen, gc: guardCenter, am20: autoMark20, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
 		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
-		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isAllyHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
+		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isAllyHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}:${t.enemyRacing}`)
 	});
 
 	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
@@ -649,6 +650,7 @@ PmCb.renderPanel = function (forceRebuild) {
 			const pCls = unl ? 'inf' : (t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err'));
 			const timeOrProg = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
 			const icon = t.isFocus ? '🎯' : '⚔️';
+			const raceBadge = (unl && t.enemyRacing) ? ' 🔥' : '';
 			const holdBadge = t.isManualHeld ? ' ✋' : (t.isAllyHeld ? ' 🤝' : (t.isCenterHeld ? ' 🛡️' : ''));
 			const rowCls = `pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}${t.isHeld ? ' held' : ''}`;
 			const holdBtnCls = `pmcb-icon-btn pmcb-hold-btn${t.isManualHeld ? ' held-on' : ''}`;
@@ -657,7 +659,7 @@ PmCb.renderPanel = function (forceRebuild) {
 				: `Trvale držet ${t.short} před zavřením v každé točce tohoto CB`;
 			return `
 				<div class="${rowCls}">
-					<span><b>${icon} ${t.short}${holdBadge}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
+					<span><b>${icon} ${t.short}${raceBadge}${holdBadge}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
 					<span>
 						<span class="pmcb-badge ${pCls}">${t.penalty}%</span>
 						<b id="pmcb-cd-${t.id}" style="margin:0 3px;">${timeOrProg}</b>
@@ -735,6 +737,9 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-mode${guardCenter ? ' active' : ''}" id="pmcb-btn-guard-center" title="V oblastech 1 a 2 (užší střed) nezavře sektor, pokud už je celé jeho okolí naše — jakmile soupeř zabere sousední sektor, okamžitě tento sektor doklepne a zavře">
 			${guardCenter ? '🛡️ Střed 1–2: HLÍDAT (zavře po útoku soupeře vedle)' : '🛡️ Střed 1–2: NEHLÍDAT (zavírá normálně)'}
 		</button>
+		<button class="pmcb-btn pmcb-btn-mode${autoMark20 ? ' active' : ''}" id="pmcb-btn-mark20" title="Automaticky dává terč 🎯 výhradně na sousední 20% sektory (nikdy nepřepíše stopku 🖐️ jiného velitele) a sám ho sundá, pokud nás soupeř odřízne nebo postih stoupne nad 20 %">
+			${autoMark20 ? '🎯 Značit 20% sektory: ZAPNUTO (+ auto-odznačení)' : '🎯 Značit 20% sektory: VYPNUTO'}
+		</button>
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
 		</button>
@@ -809,6 +814,13 @@ PmCb.renderPanel = function (forceRebuild) {
 		guardCenterBtn.onclick = () => {
 			PmCb.touchPanelActivity(false);
 			if (typeof PmCb.toggleGuardCenterRings === 'function') PmCb.toggleGuardCenterRings();
+		};
+	}
+	const mark20Btn = document.getElementById('pmcb-btn-mark20');
+	if (mark20Btn) {
+		mark20Btn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.toggleAutoMarkTarget20 === 'function') PmCb.toggleAutoMarkTarget20();
 		};
 	}
 	document.getElementById('pmcb-btn-unl').onclick = () => { PmCb.touchPanelActivity(false); PmCb.toggleIgnoreLimits(); };

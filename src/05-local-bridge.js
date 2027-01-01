@@ -13,6 +13,7 @@ PmCb.bridgeState = {
 	useJsonpFallback: false,
 	lastSentCmd: '',
 	lastSyncAt: 0,
+	lastOkAt: 0,
 	pcAutoToggle: false
 };
 
@@ -40,10 +41,14 @@ if (typeof PmCb.restoreCleanTitle === 'function' && !PmCb._cleanTitleHookedForBr
 }
 
 PmCb.readCurrentBridgeCmd = function () {
+	const rawCmd = String((PmCb.state && (PmCb.state.titleCmd || PmCb.state.lastTitleCmd)) || '').trim();
+	if (PmCb.state && PmCb.state.activeMap !== 'gg') {
+		if (/^(ENTER_CB:|CALIB:|TEST:|STOP:)/.test(rawCmd)) return rawCmd;
+		return 'WAIT:MIMO_CB';
+	}
+	if (rawCmd) return rawCmd;
 	const m = String(document.title || '').match(/\[CB:([^\]]+)\]/);
-	if (m && m[1]) return m[1];
-	if (PmCb.state && PmCb.state.activeMap !== 'gg') return 'WAIT:MIMO_CB';
-	return (PmCb.state && PmCb.state.lastTitleCmd) ? PmCb.state.lastTitleCmd : 'IDLE';
+	return (m && m[1]) ? m[1] : 'IDLE';
 };
 
 PmCb.buildDispecerPayload = function () {
@@ -90,6 +95,7 @@ PmCb.buildDispecerPayload = function () {
 		isFocus: Boolean(t.isFocus),
 		isHeld: Boolean(t.isHeld),
 		atHoldCap: Boolean(t.atHoldCap),
+		enemyRacing: Boolean(t.enemyRacing),
 		penalty: t.penalty,
 		unlocked: Boolean(t.unlocked),
 		eligible: Boolean(t.eligibleNow),
@@ -161,6 +167,7 @@ PmCb.buildDispecerPayload = function () {
 		maxConsecutiveLosses: cfg.maxConsecutiveLosses,
 		fightUnmarked: Boolean(cfg.fightUnmarked),
 		guardCenterRings: Boolean(cfg.guardCenterRings),
+		autoMarkTarget20: Boolean(cfg.autoMarkTarget20),
 		ignoreLimits: Boolean(cfg.ignoreLimits),
 		autoBuildCamps: Boolean(cfg.autoBuildCamps),
 		campBuildMode: (typeof PmCb.normalizeCampBuildMode === 'function') ? PmCb.normalizeCampBuildMode(cfg.campBuildMode) : 'classic',
@@ -263,6 +270,10 @@ PmCb.applyDispecerPatch = function (patch) {
 		}
 	}
 
+	if (patch.ackSignalTask && typeof patch.ackSignalTask === 'object' && typeof PmCb.applyAckSignalTask === 'function') {
+		PmCb.applyAckSignalTask(patch.ackSignalTask);
+	}
+
 	let dirty = false;
 
 	if (typeof patch.skipProvinceId === 'number' && Number.isFinite(patch.skipProvinceId) && patch.skipProvinceId >= 0) {
@@ -319,6 +330,10 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (typeof patch.guardCenterRings === 'boolean' && patch.guardCenterRings !== Boolean(PmCb.settings.guardCenterRings)) {
 		if (typeof PmCb.toggleGuardCenterRings === 'function') PmCb.toggleGuardCenterRings(patch.guardCenterRings);
 		else { PmCb.settings.guardCenterRings = patch.guardCenterRings; dirty = true; }
+	}
+	if (typeof patch.autoMarkTarget20 === 'boolean' && patch.autoMarkTarget20 !== Boolean(PmCb.settings.autoMarkTarget20)) {
+		if (typeof PmCb.toggleAutoMarkTarget20 === 'function') PmCb.toggleAutoMarkTarget20(patch.autoMarkTarget20, true);
+		else { PmCb.settings.autoMarkTarget20 = patch.autoMarkTarget20; dirty = true; }
 	}
 	if (typeof patch.ignoreLimits === 'boolean' && patch.ignoreLimits !== Boolean(PmCb.settings.ignoreLimits)) {
 		if (typeof PmCb.toggleIgnoreLimits === 'function') PmCb.toggleIgnoreLimits();
@@ -438,11 +453,18 @@ PmCb.syncLocalDispecer = async function (urgent) {
 		}
 
 		bs.connected = true;
+		bs.lastOkAt = Date.now();
 		bs.failCount = 0;
+		if (typeof PmCb.refreshDocumentTitleForBridge === 'function') {
+			PmCb.refreshDocumentTitleForBridge();
+		}
 		if (data && data.patch) PmCb.applyDispecerPatch(data.patch);
 	} catch (_) {
 		bs.connected = false;
 		bs.failCount += 1;
+		if (bs.failCount >= 4 && typeof PmCb.refreshDocumentTitleForBridge === 'function') {
+			PmCb.refreshDocumentTitleForBridge();
+		}
 		if (bs.failCount === 2) {
 			bs.useJsonpFallback = !bs.useJsonpFallback;
 		}

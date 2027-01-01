@@ -9,7 +9,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.3.1';
+PmCb.VERSION = '1.4.0';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -20,6 +20,13 @@ PmCb.WORLD_LETTERS = {
 	1: 'A', 2: 'B', 3: 'C', 4: 'D', 5: 'E', 6: 'F', 7: 'G', 8: 'H',
 	9: 'J', 10: 'K', 11: 'L', 12: 'M', 13: 'N', 14: 'O', 15: 'P'
 };
+
+PmCb.CZ_WORLD_NAMES = {
+	A: 'Arvahall', B: 'Brisgard', C: 'Cirgard', D: 'Dinegu',
+	E: 'East-Nagach', F: 'Fel Dranghyr', G: 'Greifental', H: 'Houndsmoor'
+};
+
+PmCb.SCRIPT_BOOT_MS = Date.now();
 
 PmCb.detectWorldInfo = function () {
 	const host = String((window.location && window.location.hostname) || '').toLowerCase();
@@ -55,6 +62,7 @@ PmCb.getWorldDefaults = function () {
 		ignoreLimits: false,
 		fightUnmarked: true,
 		guardCenterRings: false,
+		autoMarkTarget20: false,
 		autoBuildCamps: false,
 		campBuildMode: 'classic',
 		campMinTreasury: 80000,
@@ -126,6 +134,7 @@ PmCb.loadSettings = function () {
 		merged.allyGuildIds = PmCb.sanitizeAllyGuildIds(parsed && parsed.allyGuildIds);
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
 		merged.guardCenterRings = Boolean(merged.guardCenterRings);
+		merged.autoMarkTarget20 = Boolean(merged.autoMarkTarget20);
 		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
 		const rawCMode = String(merged.campBuildMode || 'classic').trim().toLowerCase();
 		merged.campBuildMode = (rawCMode === 'vp' || rawCMode === 'goods') ? rawCMode : 'classic';
@@ -212,6 +221,9 @@ PmCb.syncHeldSectorsSeasonBoundary = function (exactEndSec) {
 		PmCb.settings.allyRoundKey = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
 		PmCb.settings.holdSeasonEndSec = endSec;
 		PmCb.saveSettings();
+		if (typeof PmCb.clearAutoMarkRoundState === 'function') {
+			PmCb.clearAutoMarkRoundState();
+		}
 	}
 };
 
@@ -878,22 +890,26 @@ PmCb.withWorldTitleTag = function (rawBase) {
 	const stripped = String(rawBase || 'Forge of Empires')
 		.replace(/^\[CB:[^\]]*\]\s*/i, '')
 		.replace(/\s*\[W:[A-Z0-9]+\]/gi, '')
+		.replace(/\s*[-–—]\s*(?:Arvahall|Brisgard|Cirgard|Dinegu|East-Nagach|Fel Dranghyr|Greifental|Houndsmoor)\s*$/i, '')
 		.trim() || 'Forge of Empires';
 	const ltr = PmCb.worldInfo && PmCb.worldInfo.letter;
-	return (ltr && /^[A-H]$/.test(ltr)) ? `${stripped} [W:${ltr}]` : stripped;
+	const wName = (ltr && PmCb.CZ_WORLD_NAMES) ? PmCb.CZ_WORLD_NAMES[ltr] : '';
+	return wName ? `${stripped} - ${wName}` : stripped;
 };
 
-PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || 'Forge of Empires');
-if (document.title !== PmCb.baseTitle && !/^\[CB:/i.test(document.title || '')) {
-	document.title = PmCb.baseTitle;
-}
+PmCb.shouldHideTitleCommand = function () {
+	const bs = PmCb.bridgeState;
+	const now = Date.now();
+	if (bs && (bs.connected || ((now - (Number(bs.lastOkAt) || 0)) < 12000 && (Number(bs.failCount) || 0) < 4))) {
+		return true;
+	}
+	return (now - (Number(PmCb.SCRIPT_BOOT_MS) || 0)) < 8000;
+};
 
-PmCb.setTitleCommand = function (cmd) {
-	const cleanCmd = String(cmd || 'IDLE').trim();
-	PmCb.state.titleCmd = cleanCmd;
+PmCb.refreshDocumentTitleForBridge = function () {
+	const cleanCmd = String((PmCb.state && PmCb.state.titleCmd) || 'IDLE').trim();
 	PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || PmCb.baseTitle);
-
-	if (PmCb.state.activeMap !== 'gg' && cleanCmd === 'IDLE') {
+	if (PmCb.shouldHideTitleCommand() || (PmCb.state.activeMap !== 'gg' && cleanCmd === 'IDLE')) {
 		if (document.title !== PmCb.baseTitle) {
 			document.title = PmCb.baseTitle;
 		}
@@ -903,6 +919,17 @@ PmCb.setTitleCommand = function (cmd) {
 	if (document.title !== desired) {
 		document.title = desired;
 	}
+};
+
+PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || 'Forge of Empires');
+if (document.title !== PmCb.baseTitle) {
+	document.title = PmCb.baseTitle;
+}
+
+PmCb.setTitleCommand = function (cmd) {
+	const cleanCmd = String(cmd || 'IDLE').trim();
+	PmCb.state.titleCmd = cleanCmd;
+	PmCb.refreshDocumentTitleForBridge();
 };
 
 PmCb.restoreCleanTitle = function () {
@@ -1673,9 +1700,13 @@ PmCb.applyProvinceConqueredDto = function (dto) {
 
 	if (cPid !== null) {
 		delete PmCb.state.signals[cPid];
+		if (typeof PmCb.onProvinceOwnerChangedForSignals === 'function') {
+			PmCb.onProvinceOwnerChangedForSignals(cPid);
+		}
 		const prov = PmCb.state.provinces && PmCb.state.provinces[cPid];
 		if (prov) {
 			prov.conquestProgress = [];
+			prov._enemyHitStamps = [];
 			if (!prov.lockedUntil || prov.lockedUntil < minLockSec) {
 				prov.lockedUntil = minLockSec;
 			}
@@ -1932,12 +1963,19 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 	if (ownerChanged) {
 		if (PmCb.state.buildCheckedUntil) delete PmCb.state.buildCheckedUntil[pid];
 		if (PmCb.state.signals) delete PmCb.state.signals[pid];
+		if (typeof PmCb.onProvinceOwnerChangedForSignals === 'function') {
+			PmCb.onProvinceOwnerChangedForSignals(pid);
+		}
 	}
 
 	let conquestProgress;
 	if (Array.isArray(raw.conquestProgress)) conquestProgress = raw.conquestProgress;
 	else if (isFullDto) conquestProgress = [];
 	else conquestProgress = prev.conquestProgress || [];
+
+	const enemyHitStamps = (typeof PmCb.noteProvinceEnemyProgress === 'function')
+		? PmCb.noteProvinceEnemyProgress(prev, Array.isArray(raw.conquestProgress) ? conquestProgress : null, ownerId, isInitialLoad, ownerChanged)
+		: [];
 
 	const prevSum = PmCb.sumConquestProgress(prev.conquestProgress);
 	const nextSum = PmCb.sumConquestProgress(conquestProgress);
@@ -2041,6 +2079,7 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		lockedUntil,
 		gainAttritionChance,
 		conquestProgress,
+		_enemyHitStamps: enemyHitStamps,
 		victoryPoints,
 		victoryPointsBonus,
 		placedBuildings,
@@ -2455,7 +2494,11 @@ PmCb.ingestBattleground = function (bg) {
 		const sType = PmCb.normalizeSignalToken(rawVal);
 		if (sType) nextSignals[spid] = sType;
 	}
+	const prevSignalsSnap = Object.assign({}, PmCb.state.signals || {});
 	PmCb.state.signals = nextSignals;
+	if (typeof PmCb.reconcileSignalsSnapshot === 'function') {
+		PmCb.reconcileSignalsSnapshot(prevSignalsSnap, nextSignals);
+	}
 
 	if (typeof bg.endsAt === 'number' && bg.endsAt > 0 && typeof PmCb.syncSeasonStatsBoundary === 'function') {
 		PmCb.syncSeasonStatsBoundary(bg.endsAt);
@@ -2671,10 +2714,15 @@ PmCb.ingestProvincesArray = function (arr) {
 		const updated = PmCb.normalizeProvince(item, mapId, PmCb.state.provinces[pid]);
 		PmCb.state.provinces[pid] = updated;
 		if ('signal' in item || 'provinceSignal' in item || 'ignored' in item || 'focused' in item || 'isIgnored' in item || 'isFocused' in item) {
+			const prevSig = PmCb.state.signals[pid] || '';
 			const rawVal = item.signal ?? item.provinceSignal ?? ((item.ignored || item.isIgnored) ? 'ignore' : ((item.focused || item.isFocused) ? 'focus' : ''));
 			const sType = PmCb.normalizeSignalToken(rawVal);
 			if (sType) PmCb.state.signals[pid] = sType;
 			else delete PmCb.state.signals[pid];
+			const nextSig = PmCb.state.signals[pid] || '';
+			if (prevSig !== nextSig && typeof PmCb.onNetworkSignalChanged === 'function') {
+				PmCb.onNetworkSignalChanged(pid, prevSig, nextSig);
+			}
 		}
 	}
 	if (typeof PmCb.updateHqVpPctFromProvinces === 'function') PmCb.updateHqVpPctFromProvinces();
@@ -2689,12 +2737,17 @@ PmCb.ingestProvincesArray = function (arr) {
 PmCb.applyOneSignalDto = function (dto, methodHint) {
 	const mLow = String(methodHint || '').toLowerCase();
 	if (typeof dto === 'number' && Number.isFinite(dto)) {
+		const prevSigNum = PmCb.state.signals[dto] || '';
 		if (mLow.indexOf('remove') >= 0 || mLow.indexOf('delete') >= 0 || mLow.indexOf('clear') >= 0) {
 			delete PmCb.state.signals[dto];
 		} else if (mLow.indexOf('ignore') >= 0) {
 			PmCb.state.signals[dto] = 'ignore';
 		} else if (mLow.indexOf('focus') >= 0) {
 			PmCb.state.signals[dto] = 'focus';
+		}
+		const nextSigNum = PmCb.state.signals[dto] || '';
+		if (prevSigNum !== nextSigNum && typeof PmCb.onNetworkSignalChanged === 'function') {
+			PmCb.onNetworkSignalChanged(dto, prevSigNum, nextSigNum);
 		}
 		return;
 	}
@@ -2721,6 +2774,7 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 	const pid = Number(dto.provinceId ?? dto.province?.id ?? dto.id ?? (hasSigField ? 0 : -1));
 	if (!Number.isFinite(pid) || pid < 0) return;
 
+	const prevSig = PmCb.state.signals[pid] || '';
 	const rawVal = dto.signal ?? dto.type ?? ((dto.ignored === true || dto.isIgnored === true) ? 'ignore' : ((dto.focused === true || dto.isFocused === true) ? 'focus' : ''));
 	const sType = PmCb.normalizeSignalToken(rawVal);
 
@@ -2731,11 +2785,16 @@ PmCb.applyOneSignalDto = function (dto, methodHint) {
 	} else {
 		delete PmCb.state.signals[pid];
 	}
+	const nextSig = PmCb.state.signals[pid] || '';
+	if (prevSig !== nextSig && typeof PmCb.onNetworkSignalChanged === 'function') {
+		PmCb.onNetworkSignalChanged(pid, prevSig, nextSig);
+	}
 };
 
 PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 	if (sigData === undefined || sigData === null) return;
 	const mLow = String(methodHint || '').toLowerCase();
+	const prevSnap = Object.assign({}, PmCb.state.signals || {});
 
 	if (typeof sigData === 'number') {
 		PmCb.applyOneSignalDto(sigData, methodHint);
@@ -2745,6 +2804,9 @@ PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 		} else {
 			PmCb.state.signals = {};
 			for (const item of sigData) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
+			if (typeof PmCb.reconcileSignalsSnapshot === 'function') {
+				PmCb.reconcileSignalsSnapshot(prevSnap, PmCb.state.signals);
+			}
 		}
 	} else if (typeof sigData === 'object') {
 		if (sigData.action === 'province_conquered') {
@@ -2760,6 +2822,9 @@ PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 		if (Array.isArray(sigData.signals)) {
 			PmCb.state.signals = {};
 			for (const item of sigData.signals) PmCb.applyOneSignalDto(item, methodHint || 'updateSignal');
+			if (typeof PmCb.reconcileSignalsSnapshot === 'function') {
+				PmCb.reconcileSignalsSnapshot(prevSnap, PmCb.state.signals);
+			}
 		} else if (
 			Array.isArray(sigData.ignoredProvinces) ||
 			Array.isArray(sigData.focusedProvinces) ||
@@ -2769,6 +2834,9 @@ PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 			const nextMap = {};
 			PmCb.collectSignalCollection(sigData, nextMap);
 			PmCb.state.signals = nextMap;
+			if (typeof PmCb.reconcileSignalsSnapshot === 'function') {
+				PmCb.reconcileSignalsSnapshot(prevSnap, nextMap);
+			}
 		} else if (
 			!('provinceId' in sigData) && !('id' in sigData) && !('signal' in sigData) && !('type' in sigData) && !('action' in sigData) &&
 			(mLow.indexOf('get') >= 0 || (typeof sigData.__class__ === 'string' && /Signals$/i.test(sigData.__class__)))
@@ -2776,6 +2844,9 @@ PmCb.ingestSignalUpdate = function (sigData, methodHint) {
 			const nextMap = {};
 			PmCb.collectSignalCollection(sigData, nextMap);
 			PmCb.state.signals = nextMap;
+			if (typeof PmCb.reconcileSignalsSnapshot === 'function') {
+				PmCb.reconcileSignalsSnapshot(prevSnap, nextMap);
+			}
 		} else {
 			PmCb.applyOneSignalDto(sigData, methodHint || 'updateSignal');
 		}
@@ -3038,7 +3109,10 @@ PmCb.attachProxyHooks = function () {
 		const mth = data.requestMethod;
 		const rd = data.responseData !== undefined ? data.responseData : data;
 		if (rd && typeof rd === 'object' && !Array.isArray(rd)) PmCb.ingestSeasonEndFromDto(rd);
-		if (mth === 'getProvinces' || (Array.isArray(rd) && rd[0]?.__class__ === 'GuildBattlegroundProvince')) {
+		if (
+			mth === 'getProvinces' ||
+			(Array.isArray(rd) && rd.length > 0 && (rd[0]?.__class__ === 'GuildBattlegroundProvince' || Array.isArray(rd[0]?.conquestProgress)))
+		) {
 			PmCb.ingestProvincesArray(rd);
 		} else if (rd?.action === 'province_conquered' || (Array.isArray(rd) && rd.some((x) => x?.action === 'province_conquered'))) {
 			PmCb.ingestSignalUpdate(rd, mth);
@@ -3435,7 +3509,8 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 	}
 
 	const sig = PmCb.state.signals[pid] || null;
-	if (PmCb.settings.respectIgnore && sig === 'ignore') {
+	const ownHoldStop = (typeof PmCb.isOwnAutoHoldStop === 'function') && PmCb.isOwnAutoHoldStop(pid);
+	if (PmCb.settings.respectIgnore && sig === 'ignore' && !ownHoldStop) {
 		return { ok: false, code: 'STOP_ZNACKA', unlocked: false };
 	}
 
@@ -3497,7 +3572,8 @@ PmCb.getWatchedTargets = function () {
 	for (const prov of Object.values(PmCb.state.provinces)) {
 		if (!prov || prov.isSpawnSpot || (ownId !== null && prov.ownerId === ownId)) continue;
 		const sig = PmCb.state.signals[prov.id] || null;
-		if (PmCb.settings.respectIgnore && sig === 'ignore') continue;
+		const ownHoldStop = (typeof PmCb.isOwnAutoHoldStop === 'function') && PmCb.isOwnAutoHoldStop(prov.id);
+		if (PmCb.settings.respectIgnore && sig === 'ignore' && !ownHoldStop) continue;
 
 		const isManual = PmCb.state.manualProvinceId === prov.id;
 		const skipTs = PmCb.state.skipUntil ? (Number(PmCb.state.skipUntil[prov.id]) || 0) : 0;
@@ -3518,6 +3594,9 @@ PmCb.getWatchedTargets = function () {
 		const prog = PmCb.getOwnProgress(prov);
 		const hm = PmCb.getEffectiveStopMargin(prov.id, PmCb.state.mapId);
 		const atHoldCap = Boolean(hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin));
+		const race = (typeof PmCb.getEnemyRaceMetrics === 'function')
+			? PmCb.getEnemyRaceMetrics(prov, nowMs)
+			: { active: false, strongRace: false, hits15s: 0, enemyProgress: 0, enemyRatio: 0 };
 		items.push({
 			id: prov.id,
 			short: prov.short,
@@ -3536,6 +3615,11 @@ PmCb.getWatchedTargets = function () {
 			unlocked: unlocked,
 			progress: prog.progress,
 			maxProgress: prog.maxProgress,
+			enemyRacing: Boolean(race.active),
+			enemyStrongRace: Boolean(race.strongRace),
+			enemyHits15s: Number(race.hits15s) || 0,
+			enemyProgress: Number(race.enemyProgress) || 0,
+			enemyRatio: Number(race.enemyRatio) || 0,
 			eligibleNow: check.ok,
 			reason: check.code
 		});
@@ -3544,6 +3628,14 @@ PmCb.getWatchedTargets = function () {
 	items.sort((a, b) => {
 		if (a.eligibleNow !== b.eligibleNow) return a.eligibleNow ? -1 : 1;
 		if (a.isFocus !== b.isFocus) return a.isFocus ? -1 : 1;
+		if (PmCb.settings.ignoreLimits && a.eligibleNow && b.eligibleNow) {
+			if (a.enemyRacing !== b.enemyRacing) return a.enemyRacing ? -1 : 1;
+			if (a.enemyRacing && b.enemyRacing) {
+				if (a.enemyStrongRace !== b.enemyStrongRace) return a.enemyStrongRace ? -1 : 1;
+				if (a.enemyRatio !== b.enemyRatio) return b.enemyRatio - a.enemyRatio;
+				if (a.enemyHits15s !== b.enemyHits15s) return b.enemyHits15s - a.enemyHits15s;
+			}
+		}
 		if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
 		if (!a.unlocked && !b.unlocked && a.remainingSec !== b.remainingSec) return a.remainingSec - b.remainingSec;
 		if (a.penalty !== b.penalty) return a.penalty - b.penalty;
@@ -3806,6 +3898,10 @@ PmCb.toggleFightUnmarked = function () {
 
 PmCb.toggleGuardCenterRings = function (forceVal) {
 	PmCb.settings.guardCenterRings = (typeof forceVal === 'boolean') ? forceVal : !Boolean(PmCb.settings.guardCenterRings);
+	if (PmCb.state) {
+		PmCb.state.markCooldownUntil = {};
+		if (PmCb.settings.guardCenterRings) PmCb.state.noOfficerRights = false;
+	}
 	PmCb.saveSettings();
 	PmCb.playTone('calib');
 	PmCb.evaluateAutopilot();
@@ -3986,6 +4082,9 @@ PmCb.evaluateAutopilot = function () {
 	if (typeof PmCb.disarmHammerBoxSuppression === 'function') {
 		PmCb.disarmHammerBoxSuppression();
 	}
+	if (typeof PmCb.refreshKnownAdj20Sectors === 'function') {
+		PmCb.refreshKnownAdj20Sectors();
+	}
 
 	if (!PmCb.settings.ignoreLimits && PmCb.state.attrition === null) {
 		PmCb.state.statusText = 'Čekám na oslabení ze serveru (nebo klikni na odznak Oslabení)';
@@ -4039,6 +4138,24 @@ PmCb.evaluateAutopilot = function () {
 			return;
 		}
 
+		const sigTaskOver = (calibOnly && typeof PmCb.getAutoSignalTask === 'function') ? PmCb.getAutoSignalTask(nowMs) : null;
+		if (sigTaskOver) {
+			if (!PmCb.state.activeSignalTask || PmCb.state.activeSignalTask.pid !== sigTaskOver.pid || PmCb.state.activeSignalTask.mode !== sigTaskOver.mode) {
+				PmCb.state.activeSignalTask = { pid: sigTaskOver.pid, mode: sigTaskOver.mode, startedAt: nowMs };
+			}
+			if (sigTaskOver.mode === 'HOLD_STOP') {
+				PmCb.state.statusText = `${limPrefix}🛡️🖐️ Dávám stopku před zavřením ${sigTaskOver.short} (${sigTaskOver.why})`;
+			} else if (sigTaskOver.mode === 'UNSTOP') {
+				PmCb.state.statusText = `${limPrefix}⚔️ Sundávám stopku ${sigTaskOver.short} (${sigTaskOver.why})`;
+			} else if (sigTaskOver.mode === 'UNMARK') {
+				PmCb.state.statusText = `${limPrefix}🧹 Odznačuji terč ${sigTaskOver.short} (${sigTaskOver.why})`;
+			} else {
+				PmCb.state.statusText = `${limPrefix}🎯 Značím 20% terč ${sigTaskOver.short}`;
+			}
+			PmCb.setTitleCommand(`SIGNAL:${sigTaskOver.mode}:${sigTaskOver.pid}:${sigTaskOver.pos.stopCode}:${sigTaskOver.pos.screenX}:${sigTaskOver.pos.screenY}`);
+			return;
+		}
+
 		PmCb.state.pendingCampPids = {};
 		PmCb.disarmWithStop(
 			`OSLABENI_${PmCb.state.attrition}`,
@@ -4074,11 +4191,34 @@ PmCb.evaluateAutopilot = function () {
 			}
 
 			const curSig = PmCb.state.signals[curId] || null;
+			const curRace = (typeof PmCb.getEnemyRaceMetrics === 'function')
+				? PmCb.getEnemyRaceMetrics(check.prov, nowMs)
+				: { active: false };
 			if (curSig !== 'focus') {
 				const openFocus = targets.find((t) => t.eligibleNow && t.isFocus && t.id !== curId);
 				if (openFocus && Boolean(PmCb.getMapCalibration(PmCb.state.mapId))) {
 					PmCb.triggerCloseAndNext(`TERC_${openFocus.short}`);
 					return;
+				}
+				if (!isManual && Boolean(PmCb.getMapCalibration(PmCb.state.mapId)) && typeof PmCb.getAutoSignalTask === 'function') {
+					const urgentSig = PmCb.getAutoSignalTask(nowMs);
+					if (urgentSig && urgentSig.mode === 'UNSTOP' && urgentSig.canCloseNow && urgentSig.pid !== curId) {
+						PmCb.triggerCloseAndNext(`DOKLEP_${urgentSig.short}`);
+						return;
+					}
+				}
+				if (
+					PmCb.settings.ignoreLimits &&
+					!isManual &&
+					!curRace.active &&
+					(nowMs - (PmCb.state.fightEnteredAt || 0)) >= 2500 &&
+					Boolean(PmCb.getMapCalibration(PmCb.state.mapId))
+				) {
+					const raceTarget = targets.find((t) => t.eligibleNow && !t.isFocus && t.id !== curId && t.enemyStrongRace);
+					if (raceTarget) {
+						PmCb.triggerCloseAndNext(`SOUPER_${raceTarget.short}`);
+						return;
+					}
 				}
 			}
 
@@ -4108,7 +4248,8 @@ PmCb.evaluateAutopilot = function () {
 				const attLabel = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
 				const icon = (curSig === 'focus') ? '🎯' : '⚔️';
 				const unlTag = PmCb.settings.ignoreLimits ? ' ♾️' : '';
-				PmCb.state.statusText = `${icon} Bojuji${unlTag}: ${p.short}${progTxt} • postih ${p.gainAttritionChance}% • osl. ${attLabel}`;
+				const raceTag = (PmCb.settings.ignoreLimits && curRace.active) ? ' 🔥' : '';
+				PmCb.state.statusText = `${icon} Bojuji${unlTag}${raceTag}: ${p.short}${progTxt} • postih ${p.gainAttritionChance}% • osl. ${attLabel}`;
 				PmCb.setTitleCommand(`FIGHT:${p.id}`);
 				return;
 			}
@@ -4132,6 +4273,41 @@ PmCb.evaluateAutopilot = function () {
 	}
 
 	const readyTarget = targets.find((t) => t.eligibleNow);
+	const prepCandidate = !readyTarget ? targets.find((t) =>
+		!t.unlocked &&
+		!t.atHoldCap &&
+		t.adjacent &&
+		(t.isFocus || PmCb.settings.fightUnmarked) &&
+		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
+		t.remainingSec > 0 &&
+		t.remainingSec <= PmCb.PREP_LEAD_SEC
+	) : null;
+
+	const sigTask = (!prepCandidate && PmCb.state.phase !== 'BUILD' && typeof PmCb.getAutoSignalTask === 'function')
+		? PmCb.getAutoSignalTask(nowMs)
+		: null;
+	if (sigTask) {
+		PmCb.state.activeTargetId = null;
+		PmCb.state.activeBuildTargetId = null;
+		PmCb.state.buildStartedAt = 0;
+		PmCb.state.phase = 'SIGNAL';
+		PmCb.state.lastAutoActionAt = nowMs;
+		PmCb.state.currentCameraStop = sigTask.pos.stopCode;
+		if (!PmCb.state.activeSignalTask || PmCb.state.activeSignalTask.pid !== sigTask.pid || PmCb.state.activeSignalTask.mode !== sigTask.mode) {
+			PmCb.state.activeSignalTask = { pid: sigTask.pid, mode: sigTask.mode, startedAt: nowMs };
+		}
+		if (sigTask.mode === 'HOLD_STOP') {
+			PmCb.state.statusText = `🛡️🖐️ Dávám stopku před zavřením ${sigTask.short} (${sigTask.why} → doraz ${sigTask.pos.stopCode})`;
+		} else if (sigTask.mode === 'UNSTOP') {
+			PmCb.state.statusText = `⚔️ Sundávám naši stopku ${sigTask.short} (${sigTask.why} → doraz ${sigTask.pos.stopCode})`;
+		} else if (sigTask.mode === 'UNMARK') {
+			PmCb.state.statusText = `🧹 Odznačuji terč ${sigTask.short} (${sigTask.why} → doraz ${sigTask.pos.stopCode})`;
+		} else {
+			PmCb.state.statusText = `🎯 Značím 20% terč ${sigTask.short} (${sigTask.unlocked ? 'otevřený' : PmCb.formatCountdown(sigTask.remainingSec)} → doraz ${sigTask.pos.stopCode})`;
+		}
+		PmCb.setTitleCommand(`SIGNAL:${sigTask.mode}:${sigTask.pid}:${sigTask.pos.stopCode}:${sigTask.pos.screenX}:${sigTask.pos.screenY}`);
+		return;
+	}
 
 	if (readyTarget) {
 		const pos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, readyTarget.id);
@@ -4154,21 +4330,12 @@ PmCb.evaluateAutopilot = function () {
 		PmCb.state.currentCameraStop = pos.stopCode;
 		const icon = readyTarget.isFocus ? '🎯' : '⚔️';
 		const modeTag = PmCb.settings.ignoreLimits ? '♾️ ' : '';
-		PmCb.state.statusText = `${icon} ${modeTag}Otevírám ${readyTarget.short} (${readyTarget.penalty}%, doraz ${pos.stopCode})`;
+		const raceNote = (PmCb.settings.ignoreLimits && readyTarget.enemyRacing) ? ' 🔥 soupeř jede' : '';
+		PmCb.state.statusText = `${icon} ${modeTag}Otevírám ${readyTarget.short} (${readyTarget.penalty}%${raceNote}, doraz ${pos.stopCode})`;
 		if (isNewTarget) PmCb.playTone('start');
 		PmCb.setTitleCommand(`OPEN:${readyTarget.id}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`);
 		return;
 	}
-
-	const prepCandidate = targets.find((t) =>
-		!t.unlocked &&
-		!t.atHoldCap &&
-		t.adjacent &&
-		(t.isFocus || PmCb.settings.fightUnmarked) &&
-		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
-		t.remainingSec > 0 &&
-		t.remainingSec <= PmCb.PREP_LEAD_SEC
-	);
 
 	if (prepCandidate) {
 		const prepPos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, prepCandidate.id);
@@ -4792,6 +4959,686 @@ PmCb.computeCampPlanForProvince = function (pid) {
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
+PmCb.AUTO_MARK_KEY = 'PmCbStit.AutoMark20.v1';
+PmCb.ENEMY_RACE_KEEP_MS = 25000;
+PmCb.ENEMY_RACE_ACTIVE_MS = 18000;
+PmCb.ENEMY_RACE_STRONG_MS = 15000;
+PmCb.ENEMY_RACE_STRONG_MIN_HITS = 2;
+PmCb.SIGNAL_TASK_WINDOW_MS = 7500;
+
+PmCb.ensureAutoMarkContainers = function () {
+	const st = PmCb.state;
+	if (!st) return null;
+	if (!st.autoMarked20Pids || typeof st.autoMarked20Pids !== 'object') st.autoMarked20Pids = {};
+	if (!st.autoHoldStopPids || typeof st.autoHoldStopPids !== 'object') st.autoHoldStopPids = {};
+	if (!st.knownAdj20Pids || typeof st.knownAdj20Pids !== 'object') st.knownAdj20Pids = {};
+	if (!st.officerBlockedMarkPids || typeof st.officerBlockedMarkPids !== 'object') st.officerBlockedMarkPids = {};
+	if (!st.officerBlockedHoldStopPids || typeof st.officerBlockedHoldStopPids !== 'object') st.officerBlockedHoldStopPids = {};
+	if (!st.markCooldownUntil || typeof st.markCooldownUntil !== 'object') st.markCooldownUntil = {};
+	if (!st.recentSelfUnmarkAt || typeof st.recentSelfUnmarkAt !== 'object') st.recentSelfUnmarkAt = {};
+	if (!st.recentSelfStopChangeAt || typeof st.recentSelfStopChangeAt !== 'object') st.recentSelfStopChangeAt = {};
+	if (typeof st.noOfficerRights !== 'boolean') st.noOfficerRights = false;
+	if (st.activeSignalTask === undefined) st.activeSignalTask = null;
+	return st;
+};
+
+PmCb.sanitizePidOwnerMap = function (rawObj) {
+	const out = {};
+	if (!rawObj || typeof rawObj !== 'object') return out;
+	for (const [k, v] of Object.entries(rawObj)) {
+		const pid = Number(k);
+		const owner = Number(v);
+		if (Number.isInteger(pid) && pid >= 0 && pid <= 120 && Number.isFinite(owner)) {
+			out[pid] = owner;
+		}
+	}
+	return out;
+};
+
+PmCb.loadAutoMarkState = function () {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st) return;
+	const curRk = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
+	try {
+		const raw = localStorage.getItem(PmCb.AUTO_MARK_KEY);
+		if (!raw) {
+			st.autoMarkRoundKey = curRk;
+			return;
+		}
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== 'object' || (curRk && parsed.roundKey && parsed.roundKey !== curRk)) {
+			st.autoMarkRoundKey = curRk;
+			st.autoMarked20Pids = {};
+			st.autoHoldStopPids = {};
+			st.knownAdj20Pids = {};
+			st.officerBlockedMarkPids = {};
+			st.officerBlockedHoldStopPids = {};
+			return;
+		}
+		st.autoMarkRoundKey = parsed.roundKey || curRk;
+		st.autoMarked20Pids = PmCb.sanitizePidOwnerMap(parsed.autoMarked20Pids);
+		st.autoHoldStopPids = PmCb.sanitizePidOwnerMap(parsed.autoHoldStopPids);
+		st.knownAdj20Pids = PmCb.sanitizePidOwnerMap(parsed.knownAdj20Pids);
+		st.officerBlockedMarkPids = PmCb.sanitizePidOwnerMap(parsed.officerBlockedMarkPids);
+		st.officerBlockedHoldStopPids = PmCb.sanitizePidOwnerMap(parsed.officerBlockedHoldStopPids);
+	} catch (_) {
+		st.autoMarkRoundKey = curRk;
+	}
+};
+
+PmCb.saveAutoMarkState = function () {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st) return;
+	const curRk = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
+	if (curRk && st.autoMarkRoundKey && st.autoMarkRoundKey !== curRk) {
+		st.autoMarked20Pids = {};
+		st.autoHoldStopPids = {};
+		st.knownAdj20Pids = {};
+		st.officerBlockedMarkPids = {};
+		st.officerBlockedHoldStopPids = {};
+	}
+	st.autoMarkRoundKey = curRk;
+	try {
+		localStorage.setItem(PmCb.AUTO_MARK_KEY, JSON.stringify({
+			roundKey: curRk,
+			autoMarked20Pids: st.autoMarked20Pids,
+			autoHoldStopPids: st.autoHoldStopPids,
+			knownAdj20Pids: st.knownAdj20Pids,
+			officerBlockedMarkPids: st.officerBlockedMarkPids,
+			officerBlockedHoldStopPids: st.officerBlockedHoldStopPids
+		}));
+	} catch (_) {}
+};
+
+PmCb.clearAutoMarkRoundState = function () {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st) return;
+	st.autoMarked20Pids = {};
+	st.autoHoldStopPids = {};
+	st.knownAdj20Pids = {};
+	st.officerBlockedMarkPids = {};
+	st.officerBlockedHoldStopPids = {};
+	st.markCooldownUntil = {};
+	st.recentSelfUnmarkAt = {};
+	st.recentSelfStopChangeAt = {};
+	st.activeSignalTask = null;
+	PmCb.saveAutoMarkState();
+};
+
+PmCb.isOwnAutoHoldStop = function (provId) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st || provId === null || provId === undefined) return false;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid) || pid < 0) return false;
+	const prov = st.provinces && st.provinces[pid];
+	if (!prov || typeof prov.ownerId !== 'number') return false;
+	return st.signals[pid] === 'ignore' && st.autoHoldStopPids[pid] === prov.ownerId;
+};
+
+PmCb.isAllyParticipant = function (participantId) {
+	if (participantId === null || participantId === undefined) return false;
+	if (typeof PmCb.ensureAllyRoundValid === 'function') PmCb.ensureAllyRoundValid();
+	const sel = PmCb.settings && PmCb.settings.allyGuildIds;
+	if (!Array.isArray(sel) || sel.length === 0) return false;
+	const partId = Number(participantId);
+	if (!Number.isFinite(partId)) return false;
+	const guilds = (PmCb.state && Array.isArray(PmCb.state.cbGuilds)) ? PmCb.state.cbGuilds : [];
+	for (const g of guilds) {
+		if (g && Number(g.participantId) === partId && sel.indexOf(g.guildId) >= 0) {
+			return true;
+		}
+	}
+	return false;
+};
+
+PmCb.noteProvinceEnemyProgress = function (prevProv, nextConquestProgress, ownerId, isInitialLoad, ownerChanged) {
+	if (isInitialLoad || ownerChanged || !prevProv || typeof prevProv !== 'object') {
+		return [];
+	}
+	const nowMs = Date.now();
+	const keepCutoff = nowMs - (PmCb.ENEMY_RACE_KEEP_MS || 25000);
+	const prevStamps = Array.isArray(prevProv._enemyHitStamps)
+		? prevProv._enemyHitStamps.filter((ts) => typeof ts === 'number' && ts >= keepCutoff)
+		: [];
+	if (!Array.isArray(nextConquestProgress)) {
+		return prevStamps;
+	}
+	const ownId = PmCb.state ? PmCb.state.ownParticipantId : null;
+	if (ownId !== null && ownId !== undefined && ownerId === ownId) {
+		return [];
+	}
+	const prevByPart = {};
+	const prevList = Array.isArray(prevProv.conquestProgress) ? prevProv.conquestProgress : [];
+	for (const item of prevList) {
+		if (item && typeof item.participantId === 'number') {
+			prevByPart[item.participantId] = Number(item.progress) || 0;
+		}
+	}
+	for (const entry of nextConquestProgress) {
+		if (!entry || typeof entry.participantId !== 'number') continue;
+		const partId = entry.participantId;
+		if (ownId !== null && ownId !== undefined && partId === ownId) continue;
+		if (partId === ownerId) continue;
+		if (PmCb.isAllyParticipant(partId)) continue;
+		const nextProg = Number(entry.progress) || 0;
+		const prevProg = Number(prevByPart[partId]) || 0;
+		if (nextProg > prevProg) {
+			const hits = Math.min(8, Math.max(1, nextProg - prevProg));
+			for (let i = 0; i < hits; i++) {
+				prevStamps.push(nowMs);
+			}
+		}
+	}
+	return prevStamps.length > 60 ? prevStamps.slice(-60) : prevStamps;
+};
+
+PmCb.getEnemyRaceMetrics = function (prov, nowMs) {
+	if (!prov || typeof prov !== 'object') {
+		return { active: false, strongRace: false, hits18s: 0, hits15s: 0, enemyProgress: 0, enemyRatio: 0 };
+	}
+	const tNow = nowMs || Date.now();
+	const ownId = PmCb.state ? PmCb.state.ownParticipantId : null;
+	const list = Array.isArray(prov.conquestProgress) ? prov.conquestProgress : [];
+	let maxProg = 0;
+	let enemyProg = 0;
+	for (const entry of list) {
+		if (!entry) continue;
+		if ((entry.maxProgress || 0) > maxProg) maxProg = entry.maxProgress;
+		const partId = entry.participantId;
+		if (ownId !== null && ownId !== undefined && partId === ownId) continue;
+		if (PmCb.isAllyParticipant(partId)) continue;
+		if ((entry.progress || 0) > enemyProg) {
+			enemyProg = entry.progress || 0;
+		}
+	}
+	const stamps = Array.isArray(prov._enemyHitStamps) ? prov._enemyHitStamps : [];
+	let hits18s = 0;
+	let hits15s = 0;
+	const activeWin = PmCb.ENEMY_RACE_ACTIVE_MS || 18000;
+	const strongWin = PmCb.ENEMY_RACE_STRONG_MS || 15000;
+	for (let i = stamps.length - 1; i >= 0; i--) {
+		const dt = tNow - stamps[i];
+		if (dt <= activeWin) hits18s += 1;
+		if (dt <= strongWin) hits15s += 1;
+	}
+	const minStrong = PmCb.ENEMY_RACE_STRONG_MIN_HITS || 2;
+	return {
+		active: hits18s >= 1,
+		strongRace: hits15s >= minStrong,
+		hits18s,
+		hits15s,
+		enemyProgress: enemyProg,
+		enemyRatio: maxProg > 0 ? (enemyProg / maxProg) : 0
+	};
+};
+
+PmCb.onProvinceOwnerChangedForSignals = function (provId) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st || provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid)) return;
+	let dirty = false;
+	if (pid in st.autoMarked20Pids) { delete st.autoMarked20Pids[pid]; dirty = true; }
+	if (pid in st.autoHoldStopPids) { delete st.autoHoldStopPids[pid]; dirty = true; }
+	if (pid in st.knownAdj20Pids) { delete st.knownAdj20Pids[pid]; dirty = true; }
+	if (pid in st.officerBlockedMarkPids) { delete st.officerBlockedMarkPids[pid]; dirty = true; }
+	if (pid in st.officerBlockedHoldStopPids) { delete st.officerBlockedHoldStopPids[pid]; dirty = true; }
+	delete st.markCooldownUntil[pid];
+	delete st.recentSelfUnmarkAt[pid];
+	delete st.recentSelfStopChangeAt[pid];
+	if (st.activeSignalTask && st.activeSignalTask.pid === pid) {
+		st.activeSignalTask = null;
+	}
+	if (dirty) PmCb.saveAutoMarkState();
+};
+
+PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st || provId === null || provId === undefined) return;
+	const pid = Number(provId);
+	if (!Number.isFinite(pid) || pid < 0) return;
+	const prov = st.provinces && st.provinces[pid];
+	const ownerId = (prov && typeof prov.ownerId === 'number') ? prov.ownerId : -1;
+	const nowMs = Date.now();
+	const selfStopTs = Number(st.recentSelfStopChangeAt[pid]) || 0;
+	let dirty = false;
+
+	if (nextSig === 'ignore') {
+		const isSelfHoldStop = (
+			(ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) ||
+			(selfStopTs > 0 && (nowMs - selfStopTs) <= 9500) ||
+			Boolean(st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'HOLD_STOP')
+		);
+		if (pid in st.autoMarked20Pids) { delete st.autoMarked20Pids[pid]; dirty = true; }
+		if (isSelfHoldStop) {
+			if (ownerId >= 0 && st.autoHoldStopPids[pid] !== ownerId) {
+				st.autoHoldStopPids[pid] = ownerId;
+				dirty = true;
+			}
+			if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'HOLD_STOP') {
+				st.activeSignalTask = null;
+			}
+		} else {
+			if (pid in st.autoHoldStopPids) { delete st.autoHoldStopPids[pid]; dirty = true; }
+			if (ownerId >= 0 && st.officerBlockedMarkPids[pid] !== ownerId) {
+				st.officerBlockedMarkPids[pid] = ownerId;
+				dirty = true;
+			}
+			if (st.activeSignalTask && st.activeSignalTask.pid === pid) {
+				st.activeSignalTask = null;
+			}
+		}
+	} else if (!nextSig && prevSig === 'ignore') {
+		const isSelfUnstop = (
+			(selfStopTs > 0 && (nowMs - selfStopTs) <= 9500) ||
+			Boolean(st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNSTOP')
+		);
+		if (!isSelfUnstop && ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) {
+			delete st.autoHoldStopPids[pid];
+			st.officerBlockedHoldStopPids[pid] = ownerId;
+			dirty = true;
+		} else if (pid in st.autoHoldStopPids) {
+			delete st.autoHoldStopPids[pid];
+			dirty = true;
+		}
+		if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNSTOP') {
+			st.activeSignalTask = null;
+		}
+	} else if (!nextSig && prevSig === 'focus') {
+		const selfUnmarkTs = Number(st.recentSelfUnmarkAt[pid]) || 0;
+		const isSelfUnmark = (
+			(selfUnmarkTs > 0 && (nowMs - selfUnmarkTs) <= 9500) ||
+			Boolean(st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNMARK')
+		);
+		if (!isSelfUnmark && ownerId >= 0 && st.autoMarked20Pids[pid] === ownerId) {
+			delete st.autoMarked20Pids[pid];
+			st.officerBlockedMarkPids[pid] = ownerId;
+			dirty = true;
+		} else if (isSelfUnmark && (pid in st.autoMarked20Pids)) {
+			delete st.autoMarked20Pids[pid];
+			dirty = true;
+		}
+		if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNMARK') {
+			st.activeSignalTask = null;
+		}
+	} else if (nextSig === 'focus') {
+		if (ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) {
+			delete st.autoHoldStopPids[pid];
+			st.officerBlockedHoldStopPids[pid] = ownerId;
+			dirty = true;
+		}
+		if (
+			st.activeSignalTask &&
+			st.activeSignalTask.pid === pid &&
+			st.activeSignalTask.mode === 'MARK'
+		) {
+			if (ownerId >= 0) {
+				st.autoMarked20Pids[pid] = ownerId;
+				dirty = true;
+			}
+			st.activeSignalTask = null;
+		}
+	}
+
+	if (dirty) PmCb.saveAutoMarkState();
+};
+
+PmCb.reconcileSignalsSnapshot = function (prevMap, nextMap) {
+	const prev = (prevMap && typeof prevMap === 'object') ? prevMap : {};
+	const next = (nextMap && typeof nextMap === 'object') ? nextMap : {};
+	const allKeys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+	for (const rawKey of allKeys) {
+		const pid = Number(rawKey);
+		if (!Number.isFinite(pid) || pid < 0) continue;
+		const pSig = prev[pid] || '';
+		const nSig = next[pid] || '';
+		if (pSig !== nSig) {
+			PmCb.onNetworkSignalChanged(pid, pSig, nSig);
+		}
+	}
+};
+
+PmCb.refreshKnownAdj20Sectors = function () {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st || !st.mapId || st.ownParticipantId === null || st.ownParticipantId === undefined) return;
+	const curRk = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
+	if (curRk && st.autoMarkRoundKey && st.autoMarkRoundKey !== curRk) {
+		PmCb.clearAutoMarkRoundState();
+	}
+	const ownId = st.ownParticipantId;
+	let dirty = false;
+	for (const prov of Object.values(st.provinces || {})) {
+		if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
+		const pid = prov.id;
+		if (st.autoMarked20Pids[pid] !== undefined && st.autoMarked20Pids[pid] !== prov.ownerId) {
+			delete st.autoMarked20Pids[pid];
+			dirty = true;
+		}
+		if (st.autoHoldStopPids[pid] !== undefined && st.autoHoldStopPids[pid] !== prov.ownerId) {
+			delete st.autoHoldStopPids[pid];
+			dirty = true;
+		}
+		if (st.knownAdj20Pids[pid] !== undefined && st.knownAdj20Pids[pid] !== prov.ownerId) {
+			delete st.knownAdj20Pids[pid];
+			dirty = true;
+		}
+		if (st.officerBlockedMarkPids[pid] !== undefined && st.officerBlockedMarkPids[pid] !== prov.ownerId) {
+			delete st.officerBlockedMarkPids[pid];
+			dirty = true;
+		}
+		if (st.officerBlockedHoldStopPids[pid] !== undefined && st.officerBlockedHoldStopPids[pid] !== prov.ownerId) {
+			delete st.officerBlockedHoldStopPids[pid];
+			dirty = true;
+		}
+		if (
+			typeof prov.gainAttritionChance === 'number' &&
+			prov.gainAttritionChance <= 20 &&
+			typeof PmCb.isAdjacentToOwn === 'function' &&
+			PmCb.isAdjacentToOwn(pid)
+		) {
+			if (st.knownAdj20Pids[pid] !== prov.ownerId) {
+				st.knownAdj20Pids[pid] = prov.ownerId;
+				dirty = true;
+			}
+		}
+	}
+	if (dirty) PmCb.saveAutoMarkState();
+};
+
+PmCb.getAutoSignalTask = function (nowMs) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st || !PmCb.settings) return null;
+	const wantAutoMark20 = Boolean(PmCb.settings.autoMarkTarget20);
+	const wantGuardCenter = Boolean(PmCb.settings.guardCenterRings);
+	const hasActiveHoldStops = Object.keys(st.autoHoldStopPids || {}).length > 0;
+	if (!wantAutoMark20 && !wantGuardCenter && !hasActiveHoldStops) {
+		st.activeSignalTask = null;
+		return null;
+	}
+	if (st.noOfficerRights) {
+		st.activeSignalTask = null;
+		return null;
+	}
+	const mapId = st.mapId;
+	const ownId = st.ownParticipantId;
+	if (!mapId || ownId === null || ownId === undefined) return null;
+	if (typeof PmCb.getMapCalibration !== 'function' || !PmCb.getMapCalibration(mapId)) return null;
+
+	const tNow = nowMs || Date.now();
+	const nowSec = (typeof PmCb.nowSecForAutopilot === 'function') ? PmCb.nowSecForAutopilot() : (tNow / 1000);
+	const earlySec = (PmCb.UNLOCK_EARLY_MS || 0) / 1000;
+	PmCb.refreshKnownAdj20Sectors();
+
+	if (st.activeSignalTask && (tNow - (st.activeSignalTask.startedAt || 0)) >= (PmCb.SIGNAL_TASK_WINDOW_MS || 7500)) {
+		st.markCooldownUntil[st.activeSignalTask.pid] = tNow + 7000;
+		st.activeSignalTask = null;
+	}
+
+	const unstopCands = [];
+	const holdStopCands = [];
+	const unmarkCands = [];
+	const markCands = [];
+	let holdMapDirty = false;
+
+	for (const prov of Object.values(st.provinces || {})) {
+		if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
+		const pid = prov.id;
+		const coolUntil = Number(st.markCooldownUntil[pid]) || 0;
+		if (coolUntil > tNow) continue;
+
+		const sig = st.signals[pid] || '';
+		const isOwnHoldStop = (st.autoHoldStopPids[pid] === prov.ownerId);
+		const adj = PmCb.isAdjacentToOwn(pid);
+		const pen = (typeof prov.gainAttritionChance === 'number') ? prov.gainAttritionChance : 100;
+		const hm = (typeof PmCb.getEffectiveStopMargin === 'function')
+			? PmCb.getEffectiveStopMargin(pid, mapId)
+			: { isAllyHeld: false, isManualHeld: false, isCenterHeld: false, effMargin: 0 };
+		const prog = (typeof PmCb.getOwnProgress === 'function') ? PmCb.getOwnProgress(prov) : { progress: 0, maxProgress: 0 };
+		const atHoldCap = Boolean(hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin));
+		const atCenterHoldCap = Boolean(hm.isCenterHeld && atHoldCap);
+		const unlocked = !prov.lockedUntil || prov.lockedUntil <= (nowSec + earlySec);
+		const remSec = prov.lockedUntil ? Math.max(0, prov.lockedUntil - nowSec) : 0;
+
+		if (isOwnHoldStop && sig !== 'ignore') {
+			delete st.autoHoldStopPids[pid];
+			holdMapDirty = true;
+		}
+
+		if (isOwnHoldStop && sig === 'ignore') {
+			if (!atCenterHoldCap || !adj || !wantGuardCenter) {
+				const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
+				if (pos && pos.ok && pos.safe) {
+					const why = !adj
+						? 'ztracen přístup'
+						: (!wantGuardCenter ? 'hlídání středu vypnuto' : 'soupeř vzal okolí — jdu zavřít');
+					unstopCands.push({
+						mode: 'UNSTOP',
+						pid,
+						short: prov.short,
+						penalty: pen,
+						unlocked,
+						remainingSec: remSec,
+						canCloseNow: Boolean(adj && unlocked),
+						why,
+						pos
+					});
+				}
+			}
+			continue;
+		}
+
+		if (sig === 'ignore') continue;
+
+		if (
+			wantGuardCenter &&
+			unlocked &&
+			adj &&
+			atCenterHoldCap &&
+			!hm.isManualHeld &&
+			!hm.isAllyHeld &&
+			st.officerBlockedHoldStopPids[pid] !== prov.ownerId
+		) {
+			const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
+			if (pos && pos.ok && pos.safe) {
+				holdStopCands.push({
+					mode: 'HOLD_STOP',
+					pid,
+					short: prov.short,
+					penalty: pen,
+					unlocked: true,
+					remainingSec: 0,
+					why: `${prog.progress}/${prog.maxProgress} — držím Střed 1–2`,
+					pos
+				});
+			}
+			continue;
+		}
+
+		if (!wantAutoMark20) continue;
+
+		if (sig === 'focus') {
+			const tracked20 = (st.autoMarked20Pids[pid] === prov.ownerId) || (st.knownAdj20Pids[pid] === prov.ownerId);
+			const lostAccess = !adj;
+			const penaltyRose = tracked20 && pen > 20;
+			const protectedHold = (st.autoMarked20Pids[pid] === prov.ownerId) && (hm.isAllyHeld || hm.isManualHeld);
+			if (lostAccess || penaltyRose || protectedHold) {
+				const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
+				if (pos && pos.ok && pos.safe) {
+					const why = lostAccess
+						? 'ztracen přístup'
+						: (penaltyRose ? `postih stoupl na ${pen}%` : 'chráněný sektor');
+					unmarkCands.push({
+						mode: 'UNMARK',
+						pid,
+						short: prov.short,
+						penalty: pen,
+						unlocked,
+						remainingSec: remSec,
+						why,
+						pos
+					});
+				}
+			}
+			continue;
+		}
+
+		if (!sig) {
+			if (!adj || pen > 20) continue;
+			if (st.officerBlockedMarkPids[pid] === prov.ownerId) continue;
+			const skipTs = st.skipUntil ? (Number(st.skipUntil[pid]) || 0) : 0;
+			if (skipTs > tNow) continue;
+			if (hm.isAllyHeld || hm.isManualHeld || atHoldCap) continue;
+
+			const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
+			if (!pos || !pos.ok || !pos.safe) continue;
+
+			markCands.push({
+				mode: 'MARK',
+				pid,
+				short: prov.short,
+				penalty: pen,
+				unlocked,
+				remainingSec: remSec,
+				why: '20% postih',
+				pos
+			});
+		}
+	}
+
+	if (holdMapDirty) PmCb.saveAutoMarkState();
+
+	if (unstopCands.length > 0) {
+		unstopCands.sort((a, b) => {
+			if (a.canCloseNow !== b.canCloseNow) return a.canCloseNow ? -1 : 1;
+			return a.pid - b.pid;
+		});
+		return unstopCands[0];
+	}
+
+	if (holdStopCands.length > 0) {
+		holdStopCands.sort((a, b) => a.pid - b.pid);
+		return holdStopCands[0];
+	}
+
+	if (unmarkCands.length > 0) {
+		unmarkCands.sort((a, b) => {
+			if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
+			return a.pid - b.pid;
+		});
+		return unmarkCands[0];
+	}
+
+	if (markCands.length > 0) {
+		markCands.sort((a, b) => {
+			if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
+			if (!a.unlocked && !b.unlocked && a.remainingSec !== b.remainingSec) return a.remainingSec - b.remainingSec;
+			return a.pid - b.pid;
+		});
+		return markCands[0];
+	}
+
+	st.activeSignalTask = null;
+	return null;
+};
+
+PmCb.applyAckSignalTask = function (ack) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st || !ack || typeof ack !== 'object') return;
+	const pid = Number(ack.pid);
+	if (!Number.isInteger(pid) || pid < 0) return;
+	const mode = String(ack.mode || '').toUpperCase();
+	const status = String(ack.status || '').toLowerCase();
+	const nowMs = Date.now();
+	const prov = st.provinces && st.provinces[pid];
+	const ownerId = (prov && typeof prov.ownerId === 'number') ? prov.ownerId : -1;
+
+	if (st.activeSignalTask && st.activeSignalTask.pid === pid) {
+		st.activeSignalTask = null;
+	}
+
+	if (status === 'no_permission') {
+		st.noOfficerRights = true;
+		if (PmCb.settings.autoMarkTarget20) {
+			PmCb.settings.autoMarkTarget20 = false;
+			if (typeof PmCb.saveSettings === 'function') PmCb.saveSettings();
+		}
+		st.statusText = '⚠️ Nemáš práva velitele CB pro značky — automatické značení na tomto světě přeskočeno';
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+		if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+		return;
+	}
+
+	if (mode === 'HOLD_STOP' && (status === 'clicked' || status === 'already_set')) {
+		st.recentSelfStopChangeAt[pid] = nowMs;
+		st.signals[pid] = 'ignore';
+		delete st.autoMarked20Pids[pid];
+		if (ownerId >= 0) st.autoHoldStopPids[pid] = ownerId;
+		st.markCooldownUntil[pid] = nowMs + 6500;
+		PmCb.saveAutoMarkState();
+	} else if (mode === 'UNSTOP' && (status === 'clicked' || status === 'already_cleared')) {
+		st.recentSelfStopChangeAt[pid] = nowMs;
+		if (st.signals[pid] === 'ignore') delete st.signals[pid];
+		delete st.autoHoldStopPids[pid];
+		if (st.skipUntil) delete st.skipUntil[pid];
+		st.markCooldownUntil[pid] = nowMs + 2500;
+		PmCb.saveAutoMarkState();
+	} else if (status === 'blocked_ignore') {
+		st.signals[pid] = 'ignore';
+		delete st.autoMarked20Pids[pid];
+		if (ownerId >= 0) st.officerBlockedMarkPids[pid] = ownerId;
+		st.markCooldownUntil[pid] = nowMs + 30000;
+		if (!st.skipUntil) st.skipUntil = {};
+		st.skipUntil[pid] = Math.max(Number(st.skipUntil[pid]) || 0, nowMs + 600000);
+		PmCb.saveAutoMarkState();
+	} else if (mode === 'MARK' && (status === 'clicked' || status === 'already_set')) {
+		st.signals[pid] = 'focus';
+		if (status === 'clicked' && ownerId >= 0) {
+			st.autoMarked20Pids[pid] = ownerId;
+		}
+		if (ownerId >= 0) st.knownAdj20Pids[pid] = ownerId;
+		st.markCooldownUntil[pid] = nowMs + 6500;
+		PmCb.saveAutoMarkState();
+	} else if (mode === 'UNMARK' && (status === 'clicked' || status === 'already_cleared')) {
+		st.recentSelfUnmarkAt[pid] = nowMs;
+		delete st.signals[pid];
+		delete st.autoMarked20Pids[pid];
+		delete st.knownAdj20Pids[pid];
+		st.markCooldownUntil[pid] = nowMs + 6500;
+		PmCb.saveAutoMarkState();
+	} else {
+		st.markCooldownUntil[pid] = nowMs + 9000;
+	}
+
+	if (typeof PmCb.evaluateAutopilot === 'function') PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+};
+
+PmCb.toggleAutoMarkTarget20 = function (forceVal, fromBridge) {
+	PmCb.settings.autoMarkTarget20 = (typeof forceVal === 'boolean')
+		? forceVal
+		: !Boolean(PmCb.settings.autoMarkTarget20);
+	const st = PmCb.ensureAutoMarkContainers();
+	if (st) {
+		st.markCooldownUntil = {};
+		if (PmCb.settings.autoMarkTarget20) {
+			st.noOfficerRights = false;
+		} else {
+			st.activeSignalTask = null;
+		}
+	}
+	if (typeof PmCb.saveSettings === 'function') PmCb.saveSettings();
+	if (!fromBridge && typeof PmCb.playTone === 'function') PmCb.playTone('calib');
+	if (typeof PmCb.evaluateAutopilot === 'function') PmCb.evaluateAutopilot();
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (!fromBridge && typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	return PmCb.settings.autoMarkTarget20;
+};
+
+PmCb.loadAutoMarkState();
+
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
 PmCb.PANEL_AUTO_MIN_MS = 5000;
 PmCb.PANEL_KEY_GRACE_MS = 8000;
 
@@ -5293,7 +6140,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	if (sndBtn) sndBtn.textContent = PmCb.settings.soundEnabled ? '🔊' : '🔇';
 	if (minBtn) minBtn.textContent = PmCb.settings.panelMinimized ? '▢' : '—';
 
-	const isActivePhase = (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'PREP' || PmCb.state.phase === 'BUILD');
+	const isActivePhase = (PmCb.state.phase === 'FIGHT' || PmCb.state.phase === 'OPEN' || PmCb.state.phase === 'PREP' || PmCb.state.phase === 'BUILD' || PmCb.state.phase === 'SIGNAL');
 	let dotCls = 'pmcb-dot';
 	if (PmCb.state.phase === 'STOPPED') dotCls += ' err';
 	else if (PmCb.state.armed && PmCb.settings.ignoreLimits && isActivePhase) dotCls += ' inf';
@@ -5329,6 +6176,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	const unl = PmCb.settings.ignoreLimits;
 	const allOpen = PmCb.settings.fightUnmarked;
 	const guardCenter = Boolean(PmCb.settings.guardCenterRings);
+	const autoMark20 = Boolean(PmCb.settings.autoMarkTarget20);
 	const autoCamps = Boolean(PmCb.settings.autoBuildCamps);
 	const campMode = (typeof PmCb.normalizeCampBuildMode === 'function')
 		? PmCb.normalizeCampBuildMode(PmCb.settings.campBuildMode)
@@ -5350,9 +6198,9 @@ PmCb.renderPanel = function (forceRebuild) {
 		alG: cbGuilds.map((g) => `${g.guildId}:${g.spawnShort}`), alSel: allyGuildIds,
 		c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, gc: guardCenter, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
+		unl: unl, ao: allOpen, gc: guardCenter, am20: autoMark20, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
 		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
-		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isAllyHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}`)
+		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isAllyHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}:${t.enemyRacing}`)
 	});
 
 	if (typeof PmCb.rolloverDayIfNeeded === 'function') PmCb.rolloverDayIfNeeded();
@@ -5438,6 +6286,7 @@ PmCb.renderPanel = function (forceRebuild) {
 			const pCls = unl ? 'inf' : (t.penalty <= PmCb.settings.maxPenalty ? 'ok' : (t.penalty < 100 ? 'warn' : 'err'));
 			const timeOrProg = t.unlocked ? (t.maxProgress > 0 ? `${t.progress}/${t.maxProgress}` : 'OTEVŘENO') : PmCb.formatCountdown(t.remainingSec);
 			const icon = t.isFocus ? '🎯' : '⚔️';
+			const raceBadge = (unl && t.enemyRacing) ? ' 🔥' : '';
 			const holdBadge = t.isManualHeld ? ' ✋' : (t.isAllyHeld ? ' 🤝' : (t.isCenterHeld ? ' 🛡️' : ''));
 			const rowCls = `pmcb-trow${PmCb.state.activeTargetId === t.id ? ' active' : ''}${t.isHeld ? ' held' : ''}`;
 			const holdBtnCls = `pmcb-icon-btn pmcb-hold-btn${t.isManualHeld ? ' held-on' : ''}`;
@@ -5446,7 +6295,7 @@ PmCb.renderPanel = function (forceRebuild) {
 				: `Trvale držet ${t.short} před zavřením v každé točce tohoto CB`;
 			return `
 				<div class="${rowCls}">
-					<span><b>${icon} ${t.short}${holdBadge}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
+					<span><b>${icon} ${t.short}${raceBadge}${holdBadge}</b>${!t.adjacent ? ' <small>(nesousedí)</small>' : ''}</span>
 					<span>
 						<span class="pmcb-badge ${pCls}">${t.penalty}%</span>
 						<b id="pmcb-cd-${t.id}" style="margin:0 3px;">${timeOrProg}</b>
@@ -5524,6 +6373,9 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-mode${guardCenter ? ' active' : ''}" id="pmcb-btn-guard-center" title="V oblastech 1 a 2 (užší střed) nezavře sektor, pokud už je celé jeho okolí naše — jakmile soupeř zabere sousední sektor, okamžitě tento sektor doklepne a zavře">
 			${guardCenter ? '🛡️ Střed 1–2: HLÍDAT (zavře po útoku soupeře vedle)' : '🛡️ Střed 1–2: NEHLÍDAT (zavírá normálně)'}
 		</button>
+		<button class="pmcb-btn pmcb-btn-mode${autoMark20 ? ' active' : ''}" id="pmcb-btn-mark20" title="Automaticky dává terč 🎯 výhradně na sousední 20% sektory (nikdy nepřepíše stopku 🖐️ jiného velitele) a sám ho sundá, pokud nás soupeř odřízne nebo postih stoupne nad 20 %">
+			${autoMark20 ? '🎯 Značit 20% sektory: ZAPNUTO (+ auto-odznačení)' : '🎯 Značit 20% sektory: VYPNUTO'}
+		</button>
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
 		</button>
@@ -5598,6 +6450,13 @@ PmCb.renderPanel = function (forceRebuild) {
 		guardCenterBtn.onclick = () => {
 			PmCb.touchPanelActivity(false);
 			if (typeof PmCb.toggleGuardCenterRings === 'function') PmCb.toggleGuardCenterRings();
+		};
+	}
+	const mark20Btn = document.getElementById('pmcb-btn-mark20');
+	if (mark20Btn) {
+		mark20Btn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.toggleAutoMarkTarget20 === 'function') PmCb.toggleAutoMarkTarget20();
 		};
 	}
 	document.getElementById('pmcb-btn-unl').onclick = () => { PmCb.touchPanelActivity(false); PmCb.toggleIgnoreLimits(); };
@@ -5876,6 +6735,7 @@ PmCb.bridgeState = {
 	useJsonpFallback: false,
 	lastSentCmd: '',
 	lastSyncAt: 0,
+	lastOkAt: 0,
 	pcAutoToggle: false
 };
 
@@ -5903,10 +6763,14 @@ if (typeof PmCb.restoreCleanTitle === 'function' && !PmCb._cleanTitleHookedForBr
 }
 
 PmCb.readCurrentBridgeCmd = function () {
+	const rawCmd = String((PmCb.state && (PmCb.state.titleCmd || PmCb.state.lastTitleCmd)) || '').trim();
+	if (PmCb.state && PmCb.state.activeMap !== 'gg') {
+		if (/^(ENTER_CB:|CALIB:|TEST:|STOP:)/.test(rawCmd)) return rawCmd;
+		return 'WAIT:MIMO_CB';
+	}
+	if (rawCmd) return rawCmd;
 	const m = String(document.title || '').match(/\[CB:([^\]]+)\]/);
-	if (m && m[1]) return m[1];
-	if (PmCb.state && PmCb.state.activeMap !== 'gg') return 'WAIT:MIMO_CB';
-	return (PmCb.state && PmCb.state.lastTitleCmd) ? PmCb.state.lastTitleCmd : 'IDLE';
+	return (m && m[1]) ? m[1] : 'IDLE';
 };
 
 PmCb.buildDispecerPayload = function () {
@@ -5953,6 +6817,7 @@ PmCb.buildDispecerPayload = function () {
 		isFocus: Boolean(t.isFocus),
 		isHeld: Boolean(t.isHeld),
 		atHoldCap: Boolean(t.atHoldCap),
+		enemyRacing: Boolean(t.enemyRacing),
 		penalty: t.penalty,
 		unlocked: Boolean(t.unlocked),
 		eligible: Boolean(t.eligibleNow),
@@ -6024,6 +6889,7 @@ PmCb.buildDispecerPayload = function () {
 		maxConsecutiveLosses: cfg.maxConsecutiveLosses,
 		fightUnmarked: Boolean(cfg.fightUnmarked),
 		guardCenterRings: Boolean(cfg.guardCenterRings),
+		autoMarkTarget20: Boolean(cfg.autoMarkTarget20),
 		ignoreLimits: Boolean(cfg.ignoreLimits),
 		autoBuildCamps: Boolean(cfg.autoBuildCamps),
 		campBuildMode: (typeof PmCb.normalizeCampBuildMode === 'function') ? PmCb.normalizeCampBuildMode(cfg.campBuildMode) : 'classic',
@@ -6126,6 +6992,10 @@ PmCb.applyDispecerPatch = function (patch) {
 		}
 	}
 
+	if (patch.ackSignalTask && typeof patch.ackSignalTask === 'object' && typeof PmCb.applyAckSignalTask === 'function') {
+		PmCb.applyAckSignalTask(patch.ackSignalTask);
+	}
+
 	let dirty = false;
 
 	if (typeof patch.skipProvinceId === 'number' && Number.isFinite(patch.skipProvinceId) && patch.skipProvinceId >= 0) {
@@ -6182,6 +7052,10 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (typeof patch.guardCenterRings === 'boolean' && patch.guardCenterRings !== Boolean(PmCb.settings.guardCenterRings)) {
 		if (typeof PmCb.toggleGuardCenterRings === 'function') PmCb.toggleGuardCenterRings(patch.guardCenterRings);
 		else { PmCb.settings.guardCenterRings = patch.guardCenterRings; dirty = true; }
+	}
+	if (typeof patch.autoMarkTarget20 === 'boolean' && patch.autoMarkTarget20 !== Boolean(PmCb.settings.autoMarkTarget20)) {
+		if (typeof PmCb.toggleAutoMarkTarget20 === 'function') PmCb.toggleAutoMarkTarget20(patch.autoMarkTarget20, true);
+		else { PmCb.settings.autoMarkTarget20 = patch.autoMarkTarget20; dirty = true; }
 	}
 	if (typeof patch.ignoreLimits === 'boolean' && patch.ignoreLimits !== Boolean(PmCb.settings.ignoreLimits)) {
 		if (typeof PmCb.toggleIgnoreLimits === 'function') PmCb.toggleIgnoreLimits();
@@ -6301,11 +7175,18 @@ PmCb.syncLocalDispecer = async function (urgent) {
 		}
 
 		bs.connected = true;
+		bs.lastOkAt = Date.now();
 		bs.failCount = 0;
+		if (typeof PmCb.refreshDocumentTitleForBridge === 'function') {
+			PmCb.refreshDocumentTitleForBridge();
+		}
 		if (data && data.patch) PmCb.applyDispecerPatch(data.patch);
 	} catch (_) {
 		bs.connected = false;
 		bs.failCount += 1;
+		if (bs.failCount >= 4 && typeof PmCb.refreshDocumentTitleForBridge === 'function') {
+			PmCb.refreshDocumentTitleForBridge();
+		}
 		if (bs.failCount === 2) {
 			bs.useJsonpFallback = !bs.useJsonpFallback;
 		}

@@ -3,7 +3,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.3.1';
+PmCb.VERSION = '1.4.0';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -14,6 +14,13 @@ PmCb.WORLD_LETTERS = {
 	1: 'A', 2: 'B', 3: 'C', 4: 'D', 5: 'E', 6: 'F', 7: 'G', 8: 'H',
 	9: 'J', 10: 'K', 11: 'L', 12: 'M', 13: 'N', 14: 'O', 15: 'P'
 };
+
+PmCb.CZ_WORLD_NAMES = {
+	A: 'Arvahall', B: 'Brisgard', C: 'Cirgard', D: 'Dinegu',
+	E: 'East-Nagach', F: 'Fel Dranghyr', G: 'Greifental', H: 'Houndsmoor'
+};
+
+PmCb.SCRIPT_BOOT_MS = Date.now();
 
 PmCb.detectWorldInfo = function () {
 	const host = String((window.location && window.location.hostname) || '').toLowerCase();
@@ -49,6 +56,7 @@ PmCb.getWorldDefaults = function () {
 		ignoreLimits: false,
 		fightUnmarked: true,
 		guardCenterRings: false,
+		autoMarkTarget20: false,
 		autoBuildCamps: false,
 		campBuildMode: 'classic',
 		campMinTreasury: 80000,
@@ -120,6 +128,7 @@ PmCb.loadSettings = function () {
 		merged.allyGuildIds = PmCb.sanitizeAllyGuildIds(parsed && parsed.allyGuildIds);
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
 		merged.guardCenterRings = Boolean(merged.guardCenterRings);
+		merged.autoMarkTarget20 = Boolean(merged.autoMarkTarget20);
 		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
 		const rawCMode = String(merged.campBuildMode || 'classic').trim().toLowerCase();
 		merged.campBuildMode = (rawCMode === 'vp' || rawCMode === 'goods') ? rawCMode : 'classic';
@@ -206,6 +215,9 @@ PmCb.syncHeldSectorsSeasonBoundary = function (exactEndSec) {
 		PmCb.settings.allyRoundKey = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
 		PmCb.settings.holdSeasonEndSec = endSec;
 		PmCb.saveSettings();
+		if (typeof PmCb.clearAutoMarkRoundState === 'function') {
+			PmCb.clearAutoMarkRoundState();
+		}
 	}
 };
 
@@ -872,22 +884,26 @@ PmCb.withWorldTitleTag = function (rawBase) {
 	const stripped = String(rawBase || 'Forge of Empires')
 		.replace(/^\[CB:[^\]]*\]\s*/i, '')
 		.replace(/\s*\[W:[A-Z0-9]+\]/gi, '')
+		.replace(/\s*[-–—]\s*(?:Arvahall|Brisgard|Cirgard|Dinegu|East-Nagach|Fel Dranghyr|Greifental|Houndsmoor)\s*$/i, '')
 		.trim() || 'Forge of Empires';
 	const ltr = PmCb.worldInfo && PmCb.worldInfo.letter;
-	return (ltr && /^[A-H]$/.test(ltr)) ? `${stripped} [W:${ltr}]` : stripped;
+	const wName = (ltr && PmCb.CZ_WORLD_NAMES) ? PmCb.CZ_WORLD_NAMES[ltr] : '';
+	return wName ? `${stripped} - ${wName}` : stripped;
 };
 
-PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || 'Forge of Empires');
-if (document.title !== PmCb.baseTitle && !/^\[CB:/i.test(document.title || '')) {
-	document.title = PmCb.baseTitle;
-}
+PmCb.shouldHideTitleCommand = function () {
+	const bs = PmCb.bridgeState;
+	const now = Date.now();
+	if (bs && (bs.connected || ((now - (Number(bs.lastOkAt) || 0)) < 12000 && (Number(bs.failCount) || 0) < 4))) {
+		return true;
+	}
+	return (now - (Number(PmCb.SCRIPT_BOOT_MS) || 0)) < 8000;
+};
 
-PmCb.setTitleCommand = function (cmd) {
-	const cleanCmd = String(cmd || 'IDLE').trim();
-	PmCb.state.titleCmd = cleanCmd;
+PmCb.refreshDocumentTitleForBridge = function () {
+	const cleanCmd = String((PmCb.state && PmCb.state.titleCmd) || 'IDLE').trim();
 	PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || PmCb.baseTitle);
-
-	if (PmCb.state.activeMap !== 'gg' && cleanCmd === 'IDLE') {
+	if (PmCb.shouldHideTitleCommand() || (PmCb.state.activeMap !== 'gg' && cleanCmd === 'IDLE')) {
 		if (document.title !== PmCb.baseTitle) {
 			document.title = PmCb.baseTitle;
 		}
@@ -897,6 +913,17 @@ PmCb.setTitleCommand = function (cmd) {
 	if (document.title !== desired) {
 		document.title = desired;
 	}
+};
+
+PmCb.baseTitle = PmCb.withWorldTitleTag(document.title || 'Forge of Empires');
+if (document.title !== PmCb.baseTitle) {
+	document.title = PmCb.baseTitle;
+}
+
+PmCb.setTitleCommand = function (cmd) {
+	const cleanCmd = String(cmd || 'IDLE').trim();
+	PmCb.state.titleCmd = cleanCmd;
+	PmCb.refreshDocumentTitleForBridge();
 };
 
 PmCb.restoreCleanTitle = function () {

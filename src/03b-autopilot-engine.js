@@ -231,7 +231,8 @@ PmCb.checkProvinceEligibility = function (provId, nowSec, opts) {
 	}
 
 	const sig = PmCb.state.signals[pid] || null;
-	if (PmCb.settings.respectIgnore && sig === 'ignore') {
+	const ownHoldStop = (typeof PmCb.isOwnAutoHoldStop === 'function') && PmCb.isOwnAutoHoldStop(pid);
+	if (PmCb.settings.respectIgnore && sig === 'ignore' && !ownHoldStop) {
 		return { ok: false, code: 'STOP_ZNACKA', unlocked: false };
 	}
 
@@ -293,7 +294,8 @@ PmCb.getWatchedTargets = function () {
 	for (const prov of Object.values(PmCb.state.provinces)) {
 		if (!prov || prov.isSpawnSpot || (ownId !== null && prov.ownerId === ownId)) continue;
 		const sig = PmCb.state.signals[prov.id] || null;
-		if (PmCb.settings.respectIgnore && sig === 'ignore') continue;
+		const ownHoldStop = (typeof PmCb.isOwnAutoHoldStop === 'function') && PmCb.isOwnAutoHoldStop(prov.id);
+		if (PmCb.settings.respectIgnore && sig === 'ignore' && !ownHoldStop) continue;
 
 		const isManual = PmCb.state.manualProvinceId === prov.id;
 		const skipTs = PmCb.state.skipUntil ? (Number(PmCb.state.skipUntil[prov.id]) || 0) : 0;
@@ -314,6 +316,9 @@ PmCb.getWatchedTargets = function () {
 		const prog = PmCb.getOwnProgress(prov);
 		const hm = PmCb.getEffectiveStopMargin(prov.id, PmCb.state.mapId);
 		const atHoldCap = Boolean(hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin));
+		const race = (typeof PmCb.getEnemyRaceMetrics === 'function')
+			? PmCb.getEnemyRaceMetrics(prov, nowMs)
+			: { active: false, strongRace: false, hits15s: 0, enemyProgress: 0, enemyRatio: 0 };
 		items.push({
 			id: prov.id,
 			short: prov.short,
@@ -332,6 +337,11 @@ PmCb.getWatchedTargets = function () {
 			unlocked: unlocked,
 			progress: prog.progress,
 			maxProgress: prog.maxProgress,
+			enemyRacing: Boolean(race.active),
+			enemyStrongRace: Boolean(race.strongRace),
+			enemyHits15s: Number(race.hits15s) || 0,
+			enemyProgress: Number(race.enemyProgress) || 0,
+			enemyRatio: Number(race.enemyRatio) || 0,
 			eligibleNow: check.ok,
 			reason: check.code
 		});
@@ -340,6 +350,14 @@ PmCb.getWatchedTargets = function () {
 	items.sort((a, b) => {
 		if (a.eligibleNow !== b.eligibleNow) return a.eligibleNow ? -1 : 1;
 		if (a.isFocus !== b.isFocus) return a.isFocus ? -1 : 1;
+		if (PmCb.settings.ignoreLimits && a.eligibleNow && b.eligibleNow) {
+			if (a.enemyRacing !== b.enemyRacing) return a.enemyRacing ? -1 : 1;
+			if (a.enemyRacing && b.enemyRacing) {
+				if (a.enemyStrongRace !== b.enemyStrongRace) return a.enemyStrongRace ? -1 : 1;
+				if (a.enemyRatio !== b.enemyRatio) return b.enemyRatio - a.enemyRatio;
+				if (a.enemyHits15s !== b.enemyHits15s) return b.enemyHits15s - a.enemyHits15s;
+			}
+		}
 		if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
 		if (!a.unlocked && !b.unlocked && a.remainingSec !== b.remainingSec) return a.remainingSec - b.remainingSec;
 		if (a.penalty !== b.penalty) return a.penalty - b.penalty;
@@ -602,6 +620,10 @@ PmCb.toggleFightUnmarked = function () {
 
 PmCb.toggleGuardCenterRings = function (forceVal) {
 	PmCb.settings.guardCenterRings = (typeof forceVal === 'boolean') ? forceVal : !Boolean(PmCb.settings.guardCenterRings);
+	if (PmCb.state) {
+		PmCb.state.markCooldownUntil = {};
+		if (PmCb.settings.guardCenterRings) PmCb.state.noOfficerRights = false;
+	}
 	PmCb.saveSettings();
 	PmCb.playTone('calib');
 	PmCb.evaluateAutopilot();
@@ -782,6 +804,9 @@ PmCb.evaluateAutopilot = function () {
 	if (typeof PmCb.disarmHammerBoxSuppression === 'function') {
 		PmCb.disarmHammerBoxSuppression();
 	}
+	if (typeof PmCb.refreshKnownAdj20Sectors === 'function') {
+		PmCb.refreshKnownAdj20Sectors();
+	}
 
 	if (!PmCb.settings.ignoreLimits && PmCb.state.attrition === null) {
 		PmCb.state.statusText = 'Čekám na oslabení ze serveru (nebo klikni na odznak Oslabení)';
@@ -835,6 +860,24 @@ PmCb.evaluateAutopilot = function () {
 			return;
 		}
 
+		const sigTaskOver = (calibOnly && typeof PmCb.getAutoSignalTask === 'function') ? PmCb.getAutoSignalTask(nowMs) : null;
+		if (sigTaskOver) {
+			if (!PmCb.state.activeSignalTask || PmCb.state.activeSignalTask.pid !== sigTaskOver.pid || PmCb.state.activeSignalTask.mode !== sigTaskOver.mode) {
+				PmCb.state.activeSignalTask = { pid: sigTaskOver.pid, mode: sigTaskOver.mode, startedAt: nowMs };
+			}
+			if (sigTaskOver.mode === 'HOLD_STOP') {
+				PmCb.state.statusText = `${limPrefix}🛡️🖐️ Dávám stopku před zavřením ${sigTaskOver.short} (${sigTaskOver.why})`;
+			} else if (sigTaskOver.mode === 'UNSTOP') {
+				PmCb.state.statusText = `${limPrefix}⚔️ Sundávám stopku ${sigTaskOver.short} (${sigTaskOver.why})`;
+			} else if (sigTaskOver.mode === 'UNMARK') {
+				PmCb.state.statusText = `${limPrefix}🧹 Odznačuji terč ${sigTaskOver.short} (${sigTaskOver.why})`;
+			} else {
+				PmCb.state.statusText = `${limPrefix}🎯 Značím 20% terč ${sigTaskOver.short}`;
+			}
+			PmCb.setTitleCommand(`SIGNAL:${sigTaskOver.mode}:${sigTaskOver.pid}:${sigTaskOver.pos.stopCode}:${sigTaskOver.pos.screenX}:${sigTaskOver.pos.screenY}`);
+			return;
+		}
+
 		PmCb.state.pendingCampPids = {};
 		PmCb.disarmWithStop(
 			`OSLABENI_${PmCb.state.attrition}`,
@@ -870,11 +913,34 @@ PmCb.evaluateAutopilot = function () {
 			}
 
 			const curSig = PmCb.state.signals[curId] || null;
+			const curRace = (typeof PmCb.getEnemyRaceMetrics === 'function')
+				? PmCb.getEnemyRaceMetrics(check.prov, nowMs)
+				: { active: false };
 			if (curSig !== 'focus') {
 				const openFocus = targets.find((t) => t.eligibleNow && t.isFocus && t.id !== curId);
 				if (openFocus && Boolean(PmCb.getMapCalibration(PmCb.state.mapId))) {
 					PmCb.triggerCloseAndNext(`TERC_${openFocus.short}`);
 					return;
+				}
+				if (!isManual && Boolean(PmCb.getMapCalibration(PmCb.state.mapId)) && typeof PmCb.getAutoSignalTask === 'function') {
+					const urgentSig = PmCb.getAutoSignalTask(nowMs);
+					if (urgentSig && urgentSig.mode === 'UNSTOP' && urgentSig.canCloseNow && urgentSig.pid !== curId) {
+						PmCb.triggerCloseAndNext(`DOKLEP_${urgentSig.short}`);
+						return;
+					}
+				}
+				if (
+					PmCb.settings.ignoreLimits &&
+					!isManual &&
+					!curRace.active &&
+					(nowMs - (PmCb.state.fightEnteredAt || 0)) >= 2500 &&
+					Boolean(PmCb.getMapCalibration(PmCb.state.mapId))
+				) {
+					const raceTarget = targets.find((t) => t.eligibleNow && !t.isFocus && t.id !== curId && t.enemyStrongRace);
+					if (raceTarget) {
+						PmCb.triggerCloseAndNext(`SOUPER_${raceTarget.short}`);
+						return;
+					}
 				}
 			}
 
@@ -904,7 +970,8 @@ PmCb.evaluateAutopilot = function () {
 				const attLabel = PmCb.state.attrition !== null ? PmCb.state.attrition : '?';
 				const icon = (curSig === 'focus') ? '🎯' : '⚔️';
 				const unlTag = PmCb.settings.ignoreLimits ? ' ♾️' : '';
-				PmCb.state.statusText = `${icon} Bojuji${unlTag}: ${p.short}${progTxt} • postih ${p.gainAttritionChance}% • osl. ${attLabel}`;
+				const raceTag = (PmCb.settings.ignoreLimits && curRace.active) ? ' 🔥' : '';
+				PmCb.state.statusText = `${icon} Bojuji${unlTag}${raceTag}: ${p.short}${progTxt} • postih ${p.gainAttritionChance}% • osl. ${attLabel}`;
 				PmCb.setTitleCommand(`FIGHT:${p.id}`);
 				return;
 			}
@@ -928,6 +995,41 @@ PmCb.evaluateAutopilot = function () {
 	}
 
 	const readyTarget = targets.find((t) => t.eligibleNow);
+	const prepCandidate = !readyTarget ? targets.find((t) =>
+		!t.unlocked &&
+		!t.atHoldCap &&
+		t.adjacent &&
+		(t.isFocus || PmCb.settings.fightUnmarked) &&
+		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
+		t.remainingSec > 0 &&
+		t.remainingSec <= PmCb.PREP_LEAD_SEC
+	) : null;
+
+	const sigTask = (!prepCandidate && PmCb.state.phase !== 'BUILD' && typeof PmCb.getAutoSignalTask === 'function')
+		? PmCb.getAutoSignalTask(nowMs)
+		: null;
+	if (sigTask) {
+		PmCb.state.activeTargetId = null;
+		PmCb.state.activeBuildTargetId = null;
+		PmCb.state.buildStartedAt = 0;
+		PmCb.state.phase = 'SIGNAL';
+		PmCb.state.lastAutoActionAt = nowMs;
+		PmCb.state.currentCameraStop = sigTask.pos.stopCode;
+		if (!PmCb.state.activeSignalTask || PmCb.state.activeSignalTask.pid !== sigTask.pid || PmCb.state.activeSignalTask.mode !== sigTask.mode) {
+			PmCb.state.activeSignalTask = { pid: sigTask.pid, mode: sigTask.mode, startedAt: nowMs };
+		}
+		if (sigTask.mode === 'HOLD_STOP') {
+			PmCb.state.statusText = `🛡️🖐️ Dávám stopku před zavřením ${sigTask.short} (${sigTask.why} → doraz ${sigTask.pos.stopCode})`;
+		} else if (sigTask.mode === 'UNSTOP') {
+			PmCb.state.statusText = `⚔️ Sundávám naši stopku ${sigTask.short} (${sigTask.why} → doraz ${sigTask.pos.stopCode})`;
+		} else if (sigTask.mode === 'UNMARK') {
+			PmCb.state.statusText = `🧹 Odznačuji terč ${sigTask.short} (${sigTask.why} → doraz ${sigTask.pos.stopCode})`;
+		} else {
+			PmCb.state.statusText = `🎯 Značím 20% terč ${sigTask.short} (${sigTask.unlocked ? 'otevřený' : PmCb.formatCountdown(sigTask.remainingSec)} → doraz ${sigTask.pos.stopCode})`;
+		}
+		PmCb.setTitleCommand(`SIGNAL:${sigTask.mode}:${sigTask.pid}:${sigTask.pos.stopCode}:${sigTask.pos.screenX}:${sigTask.pos.screenY}`);
+		return;
+	}
 
 	if (readyTarget) {
 		const pos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, readyTarget.id);
@@ -950,21 +1052,12 @@ PmCb.evaluateAutopilot = function () {
 		PmCb.state.currentCameraStop = pos.stopCode;
 		const icon = readyTarget.isFocus ? '🎯' : '⚔️';
 		const modeTag = PmCb.settings.ignoreLimits ? '♾️ ' : '';
-		PmCb.state.statusText = `${icon} ${modeTag}Otevírám ${readyTarget.short} (${readyTarget.penalty}%, doraz ${pos.stopCode})`;
+		const raceNote = (PmCb.settings.ignoreLimits && readyTarget.enemyRacing) ? ' 🔥 soupeř jede' : '';
+		PmCb.state.statusText = `${icon} ${modeTag}Otevírám ${readyTarget.short} (${readyTarget.penalty}%${raceNote}, doraz ${pos.stopCode})`;
 		if (isNewTarget) PmCb.playTone('start');
 		PmCb.setTitleCommand(`OPEN:${readyTarget.id}:${pos.stopCode}:${pos.screenX}:${pos.screenY}`);
 		return;
 	}
-
-	const prepCandidate = targets.find((t) =>
-		!t.unlocked &&
-		!t.atHoldCap &&
-		t.adjacent &&
-		(t.isFocus || PmCb.settings.fightUnmarked) &&
-		(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
-		t.remainingSec > 0 &&
-		t.remainingSec <= PmCb.PREP_LEAD_SEC
-	);
 
 	if (prepCandidate) {
 		const prepPos = PmCb.resolveSectorScreenTarget(PmCb.state.mapId, prepCandidate.id);
