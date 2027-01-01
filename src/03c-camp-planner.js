@@ -31,22 +31,26 @@ PmCb.getMinTreasuryThreshold = function () {
 };
 
 PmCb.STATIC_GBG_BUILDINGS = {
-	basic_field_outpost: { isCamp: true, family: 'outpost', tier: 1, block: 20, flatVp: 0, pctVp: 0.15, czName: 'Základní polní tábor' },
-	regular_field_outpost: { isCamp: true, family: 'outpost', tier: 2, isClassicDefault: true, block: 40, flatVp: 0, pctVp: 0.30, czName: 'Polní tábor' },
-	advanced_field_outpost: { isCamp: true, family: 'outpost', tier: 3, block: 60, flatVp: 0, pctVp: 1.00, czName: 'Rozvinutý polní tábor' },
-	guild_fieldcamp_small: { isCamp: true, family: 'outpost', tier: 1, block: 26, flatVp: 0, pctVp: 0.15, czName: 'Základní polní tábor' },
-	guild_fieldcamp: { isCamp: true, family: 'outpost', tier: 2, isClassicDefault: true, block: 52, flatVp: 0, pctVp: 0.30, czName: 'Polní tábor' },
-	guild_fieldcamp_fortified: { isCamp: true, family: 'outpost', tier: 3, block: 80, flatVp: 0, pctVp: 1.00, czName: 'Rozvinutý polní tábor' },
-	barracks_improvised: { isCamp: true, family: 'barracks', tier: 1, block: 20, flatVp: 0, pctVp: 0, czName: 'Základní cechovní kasárna' },
-	barracks: { isCamp: true, family: 'barracks', tier: 2, block: 40, flatVp: 0, pctVp: 0, czName: 'Cechovní kasárna' },
-	barracks_reinforced: { isCamp: true, family: 'barracks', tier: 3, block: 60, flatVp: 0, pctVp: 0, czName: 'Pokročilá cechovní kasárna' },
-	guild_command_post_improvised: { isCamp: true, family: 'command_post', tier: 1, block: 20, flatVp: 25, pctVp: 0, czName: 'Základní polní základna' },
-	guild_command_post_forward: { isCamp: true, family: 'command_post', tier: 2, block: 40, flatVp: 50, pctVp: 0, czName: 'Polní základna' },
-	guild_command_post_fortified: { isCamp: true, family: 'command_post', tier: 3, block: 60, flatVp: 100, pctVp: 0, czName: 'Pokročilá polní základna' },
-	basic_guild_fortress: { isCamp: false, isFortress: true, block: 26, flatVp: 100, pctVp: 0, hqPct: 0.30, czName: 'Základní cechovní pevnost' },
-	regular_guild_fortress: { isCamp: false, isFortress: true, block: 52, flatVp: 300, pctVp: 0, hqPct: 0.60, czName: 'Cechovní pevnost' },
-	advanced_guild_fortress: { isCamp: false, isFortress: true, block: 80, flatVp: 500, pctVp: 0, hqPct: 1.00, czName: 'Pokročilá cechovní pevnost' },
-	watchtower: { isCamp: false, family: 'defense', block: 8, flatVp: 0, pctVp: 0, czName: 'Strážní věž' }
+	basic_field_outpost: { isCamp: true, uiOrder: 1, family: 'outpost', tier: 1, block: 20, flatVp: 0, pctVp: 0.15, czName: 'Základní polní tábor' },
+	regular_field_outpost: { isCamp: true, uiOrder: 2, family: 'outpost', tier: 2, isClassicDefault: true, block: 40, flatVp: 0, pctVp: 0.30, czName: 'Polní tábor' },
+	advanced_field_outpost: { isCamp: true, uiOrder: 3, family: 'outpost', tier: 3, block: 60, flatVp: 0, pctVp: 1.00, czName: 'Rozvinutý polní tábor' },
+	guild_fieldcamp_small: { isCamp: true, uiOrder: 1, family: 'outpost', tier: 1, block: 26, flatVp: 0, pctVp: 0.15, czName: 'Základní polní tábor' },
+	guild_fieldcamp: { isCamp: true, uiOrder: 2, family: 'outpost', tier: 2, isClassicDefault: true, block: 52, flatVp: 0, pctVp: 0.30, czName: 'Polní tábor' },
+	guild_fieldcamp_fortified: { isCamp: true, uiOrder: 3, family: 'outpost', tier: 3, block: 80, flatVp: 0, pctVp: 1.00, czName: 'Rozvinutý polní tábor' },
+	barracks_improvised: { isCamp: true, uiOrder: 4, family: 'barracks', tier: 1, block: 20, flatVp: 0, pctVp: 0, czName: 'Základní cechovní kasárna' },
+	barracks: { isCamp: true, uiOrder: 5, family: 'barracks', tier: 2, block: 40, flatVp: 0, pctVp: 0, czName: 'Cechovní kasárna' },
+	barracks_reinforced: { isCamp: true, uiOrder: 6, family: 'barracks', tier: 3, block: 60, flatVp: 0, pctVp: 0, czName: 'Pokročilá cechovní kasárna' },
+	watchtower: { isCamp: false, uiOrder: 7, family: 'defense', block: 8, flatVp: 0, pctVp: 0, czName: 'Strážní věž' },
+	decoys: { isCamp: false, uiOrder: 8, family: 'defense', block: 0, flatVp: 0, pctVp: 0, czName: 'Návnady' },
+	decoy: { isCamp: false, uiOrder: 8, family: 'defense', block: 0, flatVp: 0, pctVp: 0, czName: 'Návnady' },
+	traps: { isCamp: false, uiOrder: 9, family: 'defense', block: 0, flatVp: 0, pctVp: 0, czName: 'Pasti' },
+	trap: { isCamp: false, uiOrder: 9, family: 'defense', block: 0, flatVp: 0, pctVp: 0, czName: 'Pasti' },
+	guild_command_post_improvised: { isCamp: true, uiOrder: 10, family: 'command_post', tier: 1, block: 20, flatVp: 25, pctVp: 0, czName: 'Základní polní základna' },
+	guild_command_post_forward: { isCamp: true, uiOrder: 11, family: 'command_post', tier: 2, block: 40, flatVp: 50, pctVp: 0, czName: 'Polní základna' },
+	guild_command_post_fortified: { isCamp: true, uiOrder: 12, family: 'command_post', tier: 3, block: 60, flatVp: 100, pctVp: 0, czName: 'Pokročilá polní základna' },
+	basic_guild_fortress: { isCamp: false, isFortress: true, uiOrder: 21, block: 26, flatVp: 100, pctVp: 0, hqPct: 0.30, czName: 'Základní cechovní pevnost' },
+	regular_guild_fortress: { isCamp: false, isFortress: true, uiOrder: 22, block: 52, flatVp: 300, pctVp: 0, hqPct: 0.60, czName: 'Cechovní pevnost' },
+	advanced_guild_fortress: { isCamp: false, isFortress: true, uiOrder: 23, block: 80, flatVp: 500, pctVp: 0, hqPct: 1.00, czName: 'Pokročilá cechovní pevnost' }
 };
 
 PmCb.stripLeagueSuffix = function (buildingId) {
@@ -59,13 +63,17 @@ PmCb.getBuildingSpec = function (buildingId) {
 	const base = PmCb.STATIC_GBG_BUILDINGS[rawId] || PmCb.STATIC_GBG_BUILDINGS[baseId] || null;
 	const spec = base
 		? Object.assign({ id: rawId }, base)
-		: { id: rawId, isCamp: false, isFortress: false, family: 'other', tier: 0, block: 0, flatVp: 0, pctVp: 0, hqPct: 0, czName: rawId };
+		: { id: rawId, isCamp: false, isFortress: false, uiOrder: 8.5, family: 'other', tier: 0, block: 0, flatVp: 0, pctVp: 0, hqPct: 0, czName: rawId };
 
 	try {
 		const metaMap = globalThis.GBGBuildings && globalThis.GBGBuildings.BuildingData;
 		const meta = metaMap && metaMap[rawId];
 		if (meta && typeof meta === 'object') {
 			if (typeof meta.name === 'string' && meta.name.trim()) spec.czName = meta.name.trim();
+			if (spec.uiOrder === 8.5) {
+				if (/návnad|decoy/i.test(spec.czName) || /decoy/i.test(baseId)) spec.uiOrder = 8;
+				else if (/past|trap/i.test(spec.czName) || /trap/i.test(baseId)) spec.uiOrder = 9;
+			}
 			const desc = String(meta.description || '');
 			if (desc) {
 				const mPct = desc.match(/\+(\d+)\s*%\s*(?:více\s+bodů\s+vítězství|bodů\s+vítězství|more\s+victory\s+points|victory\s+points)/i);
@@ -179,7 +187,7 @@ PmCb.ingestSectorBuildingsCatalog = function (pid, rd) {
 	PmCb.syncTreasuryFromHammer();
 	if (!PmCb.state.sectorCatalogs) PmCb.state.sectorCatalogs = {};
 
-	const avail = rd.availableBuildings.map((item, idx) => {
+	const rawAvail = rd.availableBuildings.map((item, idx) => {
 		const bid = String(item?.buildingId || item?.id || '');
 		const rawCosts = (item?.costs && typeof item.costs.resources === 'object')
 			? item.costs.resources
@@ -191,12 +199,21 @@ PmCb.ingestSectorBuildingsCatalog = function (pid, rd) {
 		}
 		const spec = PmCb.getBuildingSpec(bid);
 		return {
-			row: idx + 1,
+			rawIdx: idx,
 			buildingId: bid,
 			costs,
 			spec
 		};
 	});
+
+	// FoE posila availableBuildings v obracenem / katalogovem poradi, kdezto okno Provincni budovy ma pevne vizualni poradi 1..12
+	rawAvail.sort((a, b) => ((a.spec.uiOrder || 99) - (b.spec.uiOrder || 99)) || (b.rawIdx - a.rawIdx));
+	const avail = rawAvail.map((entry, idx) => ({
+		row: idx + 1,
+		buildingId: entry.buildingId,
+		costs: entry.costs,
+		spec: entry.spec
+	}));
 
 	const placed = Array.isArray(rd.placedBuildings)
 		? rd.placedBuildings.map((b) => String((typeof b === 'string') ? b : (b?.id || b?.buildingId || '')).trim()).filter(Boolean)
