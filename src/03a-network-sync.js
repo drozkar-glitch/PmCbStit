@@ -454,10 +454,19 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		? raw.placedBuildings
 		: ((isFullDto && usedBuildingSlots === 0) ? [] : (prev.placedBuildings || null));
 
+	const title = (typeof raw.title === 'string' && raw.title.trim())
+		? raw.title.trim()
+		: (prev.title || (meta ? meta.short : ('S' + pid)));
+	const isAttackBattleType = (typeof raw.isAttackBattleType === 'boolean')
+		? raw.isAttackBattleType
+		: Boolean(prev.isAttackBattleType);
+
 	return {
 		id: pid,
-		short: meta ? meta.short : (raw.title || ('S' + pid)),
-		name: meta ? meta.name : (raw.name || raw.title || ('Sektor ' + pid)),
+		title,
+		short: meta ? meta.short : (title || ('S' + pid)),
+		name: meta ? meta.name : (raw.name || title || ('Sektor ' + pid)),
+		isAttackBattleType,
 		ownerId,
 		lockedUntil,
 		gainAttritionChance,
@@ -1248,6 +1257,9 @@ PmCb.syncFromForgeHammerGlobals = function () {
 			if (!PmCb.state.serverSeasonEndSec) PmCb.ingestSeasonEndFromDto(gf.MapData);
 			if (gf.MapData.map && !PmCb.state.mapId) PmCb.ingestBattleground(gf.MapData);
 		}
+		if (typeof PmCb.seedCbChatFromForgeHammer === 'function') {
+			PmCb.seedCbChatFromForgeHammer();
+		}
 	} catch (_) {}
 };
 
@@ -1524,6 +1536,17 @@ PmCb.attachProxyHooks = function () {
 	fh.proxy.addHandler('ClanService', 'all', (data) => {
 		if (data && data.responseData && typeof PmCb.ingestClanTreasuryDto === 'function') {
 			PmCb.ingestClanTreasuryDto(data.responseData, data.requestMethod);
+		}
+	});
+
+	fh.proxy.addHandler('ConversationService', 'all', (data, postData) => {
+		if (typeof PmCb.handleConversationServiceEvent === 'function') {
+			PmCb.handleConversationServiceEvent(data, postData, false);
+		}
+	});
+	PmCb.registerWsHandler(fh.proxy, 'ConversationService', (data) => {
+		if (typeof PmCb.handleConversationServiceEvent === 'function') {
+			PmCb.handleConversationServiceEvent(data, null, true);
 		}
 	});
 

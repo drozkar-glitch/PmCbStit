@@ -541,6 +541,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	const allOpen = PmCb.settings.fightUnmarked;
 	const guardCenter = Boolean(PmCb.settings.guardCenterRings);
 	const autoMark20 = Boolean(PmCb.settings.autoMarkTarget20);
+	const autoChatCb = Boolean(PmCb.settings.autoAnnounceCbChat);
 	const autoCamps = Boolean(PmCb.settings.autoBuildCamps);
 	const campMode = (typeof PmCb.normalizeCampBuildMode === 'function')
 		? PmCb.normalizeCampBuildMode(PmCb.settings.campBuildMode)
@@ -562,7 +563,7 @@ PmCb.renderPanel = function (forceRebuild) {
 		alG: cbGuilds.map((g) => `${g.guildId}:${g.spawnShort}`), alSel: allyGuildIds,
 		c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, gc: guardCenter, am20: autoMark20, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
+		unl: unl, ao: allOpen, gc: guardCenter, am20: autoMark20, chCb: autoChatCb, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
 		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
 		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isAllyHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}:${t.enemyRacing}`)
 	});
@@ -740,6 +741,12 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-mode${autoMark20 ? ' active' : ''}" id="pmcb-btn-mark20" title="Automaticky dává terč 🎯 výhradně na sousední 20% sektory (max. 4 nejdřívější sektory dopředu; nikdy nepřepíše stopku 🖐️ jiného velitele) a sám ho sundá při odříznutí nebo zvýšení postihu nad 20 %">
 			${autoMark20 ? '🎯 Značit 20% (max 4 dopředu): ZAPNUTO' : '🎯 Značit 20% sektory: VYPNUTO'}
 		</button>
+		<div class="pmcb-row" style="gap:4px;">
+			<button class="pmcb-btn pmcb-btn-mode${autoChatCb ? ' active' : ''}" id="pmcb-btn-chat-cb" style="flex:1;margin:0;" title="5 minut před prvním bojem otevře Centrum zpráv (C) → Cechovní bitvy a vypíše časy zamčených 🎯 20% sektorů (⚔️ červená / 🛡️ modrá, s podpisem 🏹)">
+				${autoChatCb ? '📢 Chat CB (5m • 🏹): ZAPNUTO' : '📢 Chat CB (5m před 🎯 20%): VYP'}
+			</button>
+			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-btn-chat-now" style="margin:0;padding:5px 8px;" title="Hned otevřít Cechovní bitvy (C) a vypsat aktuální zamčené 🎯 20% sektory">📢 Teď</button>
+		</div>
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
 		</button>
@@ -821,6 +828,20 @@ PmCb.renderPanel = function (forceRebuild) {
 		mark20Btn.onclick = () => {
 			PmCb.touchPanelActivity(false);
 			if (typeof PmCb.toggleAutoMarkTarget20 === 'function') PmCb.toggleAutoMarkTarget20();
+		};
+	}
+	const chatCbBtn = document.getElementById('pmcb-btn-chat-cb');
+	if (chatCbBtn) {
+		chatCbBtn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.toggleAutoAnnounceCbChat === 'function') PmCb.toggleAutoAnnounceCbChat();
+		};
+	}
+	const chatNowBtn = document.getElementById('pmcb-btn-chat-now');
+	if (chatNowBtn) {
+		chatNowBtn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.triggerManualCbChatAnnounce === 'function') PmCb.triggerManualCbChatAnnounce(false);
 		};
 	}
 	document.getElementById('pmcb-btn-unl').onclick = () => { PmCb.touchPanelActivity(false); PmCb.toggleIgnoreLimits(); };

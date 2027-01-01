@@ -20,6 +20,8 @@ Zdroj pravdy jsou `src/*.js` + `bundle.json`; `pm-cb-stit.js` je spojený výstu
 | `src/03b-autopilot-engine.js` | Rozhodování autopilota (`OPEN/PREP/FIGHT/BUILD/NEXT/STOP`), fronta táborů po boji a přepínání 3 režimů oblehů |
 | `src/03c-camp-planner.js` | Chytrý plánovač 3 režimů stavby oblehů (`classic`, `vp` až 3 pole s plným vzorcem VB/h + HQ %, `goods` úspora surek) + pojistka pokladny `< 80 000` |
 | `src/03d-auto-signals-race.js` | Živý závod se soupeři v `♾️ Bez limitů` a volitelné auto-značení / auto-odznačování `20%` sektorů terčem `🎯` |
+| `src/03e-cb-chat-tracker.js` | Pasivní čtení `ConversationService` (`Centrum zpráv`, řádek `Cechovní bitvy` a kontrola duplicit z posledních zpráv) |
+| `src/03f-cb-chat-announcer.js` | Hlášení časů zamčených `🎯 20%` sektorů 5 min před prvním bojem (`⚔️` červená / `🛡️` modrá, podpis `🏹 ... 🏹`) |
 | `src/04-panel-ui.js` | Panel v prohlížeči |
 | `src/04b-hammer-box-guard.js` | Automatické rušení `GuildFights.GlobalRankingTimeout` a zavírání překryvných HTML oken Forge Hammeru při vstupu/startu CB |
 | `src/05-local-bridge.js` | Most do Dispečera (telemetrie každých 380 ms + patche nastavení) |
@@ -31,6 +33,8 @@ Zdroj pravdy jsou `src/*.js` + `bundle.json`; `pm-cb-stit.js` je spojený výstu
 - Telemetrie posílá `campPid / campUsed / campWant / campUsedSrc / campShort` (s `pendingUrgent` frontou při `inFlight`), aby Dispečer brzdil jen podle ověřených serverových dat a nezastavil se po 1. táboru kvůli odhadu.
 
 ## Poslední hotové změny
+- 2027-01-02:
+  - **Volitelné hlášení nadcházejících `🎯 20%` bojů do vlákna `Cechovní bitvy` 5 minut před prvním bojem (`03e-cb-chat-tracker.js`, `03f-cb-chat-announcer.js`, `01-state-styles.js`, `03a-network-sync.js`, `04-panel-ui.js`, `05-local-bridge.js`, `v1.4.3`):** pasivní čtení `ConversationService` bez jediného umělého RPC paketu (rozpoznání řádku `Cechovní bitvy` v přehledu, dvojité ověření otevřeného cechovního vlákna `getConversation` před vložením textu a odfiltrování časů, které už do vlákna vypsal jiný spoluhráč), skládání přehledu výhradně ze zamčených sousedních `20%` sektorů s terčem `🎯` ve formátu `HH:mm ⚔️/🛡️ <sektor>` (`⚔️` = červená/útočná armáda `isAttackBattleType`, `🛡️` = modrá/obranná armáda) s podpisem `🏹` před prvním a za posledním záznamem, automatické spuštění 5 minut před prvním bojem (`autoAnnounceCbChat`) i ruční tlačítko `📢 Teď`.
 - 2027-01-01:
   - **Priorita živého závodu se soupeřem v režimu `♾️ Bez limitů` a volitelné auto-značení / auto-odznačování `20%` sektorů (`03d-auto-signals-race.js`, `01-state-styles.js`, `03a-network-sync.js`, `03b-autopilot-engine.js`, `04-panel-ui.js`, `05-local-bridge.js`):**
     1. **Závod se soupeřem v `♾️ Bez limitů`:** při 2+ otevřených sektorech v bezlimitním chodu sleduje `PmCbStit` přírůstky `conquestProgress` nepřátelských cechů (s vyloučením přátelských cechů v `🤝 Spojenci`) a dává přednost sektoru, na kterém aktivně bojuje soupeř (přísná hierarchie priorit: `#1` Stopka `🖐️` / `✋ Nezavírat` / `🤝 Spojenci` / `🛡️ Střed 1–2` > `#2` Terč `🎯` > `#3` Otevřený sektor se závodem soupeře v `♾️ Bez limitů`; při `>= 2` zásazích soupeře za `15 s` na vedlejším otevřeném sektoru přeskočí i z klidného neoznačeného sektoru `NEXT:SOUPER_<sektor>`).

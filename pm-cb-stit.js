@@ -2,14 +2,16 @@
  * PM CB Štít — Autopilot pro Cechovní bitvy (Forge Hammer)
  * © 2026 Created by Pavel Mareš
  */
-(function () {
-	if (globalThis.__PM_CB_STIT_LOADED__) return;
-	globalThis.__PM_CB_STIT_LOADED__ = true;
 
+(function () {
+'use strict';
+
+if (globalThis.__PM_CB_STIT_LOADED__) return;
+globalThis.__PM_CB_STIT_LOADED__ = true;
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.4.2';
+PmCb.VERSION = '1.4.3';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -63,6 +65,7 @@ PmCb.getWorldDefaults = function () {
 		fightUnmarked: true,
 		guardCenterRings: false,
 		autoMarkTarget20: false,
+		autoAnnounceCbChat: false,
 		autoBuildCamps: false,
 		campBuildMode: 'classic',
 		campMinTreasury: 80000,
@@ -135,6 +138,7 @@ PmCb.loadSettings = function () {
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
 		merged.guardCenterRings = Boolean(merged.guardCenterRings);
 		merged.autoMarkTarget20 = Boolean(merged.autoMarkTarget20);
+		merged.autoAnnounceCbChat = Boolean(merged.autoAnnounceCbChat);
 		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
 		const rawCMode = String(merged.campBuildMode || 'classic').trim().toLowerCase();
 		merged.campBuildMode = (rawCMode === 'vp' || rawCMode === 'goods') ? rawCMode : 'classic';
@@ -223,6 +227,9 @@ PmCb.syncHeldSectorsSeasonBoundary = function (exactEndSec) {
 		PmCb.saveSettings();
 		if (typeof PmCb.clearAutoMarkRoundState === 'function') {
 			PmCb.clearAutoMarkRoundState();
+		}
+		if (typeof PmCb.clearCbChatRoundState === 'function') {
+			PmCb.clearCbChatRoundState();
 		}
 	}
 };
@@ -1137,7 +1144,6 @@ PmCb.injectStyles = function () {
 	document.head.appendChild(style);
 };
 
-
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.MAP_LABELS = {
@@ -1617,7 +1623,6 @@ PmCb.resolveSectorScreenTarget = function (mapId, provId) {
 	};
 };
 
-
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.serverClockOffsetSec = PmCb.serverClockOffsetSec || 0;
@@ -2071,10 +2076,19 @@ PmCb.normalizeProvince = function (raw, mapId, existing, opts) {
 		? raw.placedBuildings
 		: ((isFullDto && usedBuildingSlots === 0) ? [] : (prev.placedBuildings || null));
 
+	const title = (typeof raw.title === 'string' && raw.title.trim())
+		? raw.title.trim()
+		: (prev.title || (meta ? meta.short : ('S' + pid)));
+	const isAttackBattleType = (typeof raw.isAttackBattleType === 'boolean')
+		? raw.isAttackBattleType
+		: Boolean(prev.isAttackBattleType);
+
 	return {
 		id: pid,
-		short: meta ? meta.short : (raw.title || ('S' + pid)),
-		name: meta ? meta.name : (raw.name || raw.title || ('Sektor ' + pid)),
+		title,
+		short: meta ? meta.short : (title || ('S' + pid)),
+		name: meta ? meta.name : (raw.name || title || ('Sektor ' + pid)),
+		isAttackBattleType,
 		ownerId,
 		lockedUntil,
 		gainAttritionChance,
@@ -2865,6 +2879,9 @@ PmCb.syncFromForgeHammerGlobals = function () {
 			if (!PmCb.state.serverSeasonEndSec) PmCb.ingestSeasonEndFromDto(gf.MapData);
 			if (gf.MapData.map && !PmCb.state.mapId) PmCb.ingestBattleground(gf.MapData);
 		}
+		if (typeof PmCb.seedCbChatFromForgeHammer === 'function') {
+			PmCb.seedCbChatFromForgeHammer();
+		}
 	} catch (_) {}
 };
 
@@ -3144,6 +3161,17 @@ PmCb.attachProxyHooks = function () {
 		}
 	});
 
+	fh.proxy.addHandler('ConversationService', 'all', (data, postData) => {
+		if (typeof PmCb.handleConversationServiceEvent === 'function') {
+			PmCb.handleConversationServiceEvent(data, postData, false);
+		}
+	});
+	PmCb.registerWsHandler(fh.proxy, 'ConversationService', (data) => {
+		if (typeof PmCb.handleConversationServiceEvent === 'function') {
+			PmCb.handleConversationServiceEvent(data, null, true);
+		}
+	});
+
 	const onWsSignal = (data) => {
 		if (!data) return;
 		const payload = (data.responseData !== undefined) ? data.responseData : data;
@@ -3277,7 +3305,6 @@ PmCb.attachProxyHooks = function () {
 	PmCb.syncFromForgeHammerGlobals();
 	return true;
 };
-
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -4446,7 +4473,6 @@ PmCb.evaluateAutopilot = function () {
 	PmCb.setTitleCommand('WAIT:ZADNY_TERC');
 };
 
-
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.CAMP_MIN_TREASURY_DEFAULT = 80000;
@@ -4957,7 +4983,6 @@ PmCb.computeCampPlanForProvince = function (pid) {
 		reason
 	};
 };
-
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -5709,6 +5734,592 @@ PmCb.toggleAutoMarkTarget20 = function (forceVal, fromBridge) {
 
 PmCb.loadAutoMarkState();
 
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
+PmCb.CB_CHAT_STORE_KEY = 'PmCbStit.CbChatAnnounce.v1';
+PmCb.CB_CHAT_LEAD_MAX_SEC = 310;
+PmCb.CB_CHAT_LEAD_MIN_SEC = 42;
+PmCb.CB_CHAT_AUTO_MIN_GAP_MS = 7 * 60 * 1000;
+PmCb.CB_CHAT_SIGNATURE_EMOJI = '\uD83C\uDFF9';
+PmCb.CB_CHAT_ATTACK_EMOJI = '\u2694\uFE0F';
+PmCb.CB_CHAT_DEFENSE_EMOJI = '\uD83D\uDEE1\uFE0F';
+
+PmCb.ensureCbChatContainers = function () {
+	const st = PmCb.state;
+	if (!st) return null;
+	if (!st.cbChat || typeof st.cbChat !== 'object') {
+		st.cbChat = {
+			roundKey: '',
+			announcedLocks: {},
+			lastAutoPostAt: 0,
+			cooldownUntil: 0,
+			manualForceUntil: 0,
+			manualReqStamp: 0,
+			convMetaById: {},
+			overviewStamp: 0,
+			activeCategory: '',
+			visibleCount: 0,
+			cbRowIndex: -1,
+			cbConvId: 0,
+			cbTitle: '',
+			openConvStamp: 0,
+			isCbThreadOpen: false,
+			openConvId: 0,
+			openConvTitle: '',
+			lastSentStamp: 0
+		};
+	}
+	return st.cbChat;
+};
+
+PmCb.loadCbChatState = function () {
+	const cs = PmCb.ensureCbChatContainers();
+	if (!cs) return;
+	const curRk = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
+	try {
+		const raw = localStorage.getItem(PmCb.CB_CHAT_STORE_KEY);
+		if (!raw) {
+			cs.roundKey = curRk;
+			return;
+		}
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== 'object' || (curRk && parsed.roundKey && parsed.roundKey !== curRk)) {
+			cs.roundKey = curRk;
+			cs.announcedLocks = {};
+			cs.lastAutoPostAt = 0;
+			return;
+		}
+		cs.roundKey = parsed.roundKey || curRk;
+		cs.lastAutoPostAt = Number(parsed.lastAutoPostAt) || 0;
+		const cleanLocks = {};
+		if (parsed.announcedLocks && typeof parsed.announcedLocks === 'object') {
+			for (const [k, v] of Object.entries(parsed.announcedLocks)) {
+				const pid = Number(k);
+				const lockSec = Number(v);
+				if (Number.isInteger(pid) && pid >= 0 && pid <= 120 && Number.isFinite(lockSec) && lockSec > 0) {
+					cleanLocks[pid] = Math.round(lockSec);
+				}
+			}
+		}
+		cs.announcedLocks = cleanLocks;
+	} catch (_) {
+		cs.roundKey = curRk;
+	}
+};
+
+PmCb.saveCbChatState = function () {
+	const cs = PmCb.ensureCbChatContainers();
+	if (!cs) return;
+	const curRk = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
+	if (curRk && cs.roundKey && cs.roundKey !== curRk) {
+		cs.announcedLocks = {};
+		cs.lastAutoPostAt = 0;
+	}
+	cs.roundKey = curRk;
+	try {
+		localStorage.setItem(PmCb.CB_CHAT_STORE_KEY, JSON.stringify({
+			roundKey: curRk,
+			announcedLocks: cs.announcedLocks,
+			lastAutoPostAt: cs.lastAutoPostAt
+		}));
+	} catch (_) {}
+};
+
+PmCb.clearCbChatRoundState = function () {
+	const cs = PmCb.ensureCbChatContainers();
+	if (!cs) return;
+	cs.announcedLocks = {};
+	cs.lastAutoPostAt = 0;
+	cs.cooldownUntil = 0;
+	cs.manualForceUntil = 0;
+	PmCb.saveCbChatState();
+};
+
+PmCb.normalizeChatTextPlain = function (raw) {
+	return String(raw || '')
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+};
+
+PmCb.isCbBattleThreadTitle = function (rawTitle) {
+	const norm = PmCb.normalizeChatTextPlain(rawTitle);
+	return Boolean(norm && /\bcechovni\s+bit(?:vy|ev|va|vach)?\b/.test(norm));
+};
+
+PmCb.extractConvCategoryKind = function (rawVal) {
+	const rawStr = (rawVal && typeof rawVal === 'object')
+		? String(rawVal.value ?? rawVal.type ?? rawVal.name ?? rawVal.id ?? '')
+		: String(rawVal ?? '');
+	const low = rawStr.trim().toLowerCase();
+	if (low === 'guild' || low === 'clan') return 'guild';
+	if (low === 'social') return 'social';
+	if (low === 'official' || low === 'system' || low === 'announcements') return 'official';
+	if (low === 'private' || low === 'direct') return 'private';
+	return '';
+};
+
+PmCb.seedCbChatFromForgeHammer = function () {
+	const cs = PmCb.ensureCbChatContainers();
+	if (!cs) return;
+	try {
+		const fh = (typeof FH !== 'undefined') ? FH : window.FH;
+		const sources = [];
+		if (fh && Array.isArray(fh.Main?.Conversations)) sources.push(fh.Main.Conversations);
+		if (fh && fh.Storage && typeof fh.Storage.getItem === 'function') {
+			const raw = fh.Storage.getItem('ConversationsHeaders');
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				if (Array.isArray(parsed)) sources.push(parsed);
+			}
+		}
+		for (const list of sources) {
+			for (const item of list) {
+				if (!item || typeof item !== 'object' || item.id === '__lastCleanup') continue;
+				const cid = parseInt(item.id, 10);
+				if (!cid || Number.isNaN(cid)) continue;
+				const kind = PmCb.extractConvCategoryKind(item.type ?? item.category);
+				const title = String(item.title || '').trim();
+				const prev = cs.convMetaById[cid] || {};
+				cs.convMetaById[cid] = {
+					type: kind || prev.type || '',
+					title: title || prev.title || ''
+				};
+			}
+		}
+	} catch (_) {}
+};
+
+PmCb.formatProvinceUnlockHhMm = function (lockedUntilSec) {
+	const ts = Number(lockedUntilSec) || 0;
+	if (ts <= 0) return '';
+	try {
+		const fh = (typeof FH !== 'undefined') ? FH : window.FH;
+		const gf = (typeof GuildFights !== 'undefined') ? GuildFights : window.GuildFights;
+		if (fh && fh.GameTime && typeof fh.GameTime.moment === 'function') {
+			let offsetSec = 0;
+			if (fh.Storage && typeof fh.Storage.getItem === 'function') {
+				const lfsRaw = fh.Storage.getItem('LiveFightSettings');
+				if (lfsRaw) {
+					const lfs = JSON.parse(lfsRaw);
+					if (lfs && lfs.showServerTime && gf && Number.isFinite(Number(gf.serverOffset))) {
+						offsetSec = 60 * Number(gf.serverOffset);
+					}
+				}
+			}
+			const mObj = fh.GameTime.moment(ts - offsetSec);
+			if (mObj && typeof mObj.format === 'function') return String(mObj.format('HH:mm'));
+		}
+	} catch (_) {}
+	if (typeof PmCb.getPragueTimeParts === 'function') {
+		const p = PmCb.getPragueTimeParts(ts);
+		return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+	}
+	const d = new Date(ts * 1000);
+	return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+
+PmCb.normalizeSectorTokenForChat = function (code) {
+	return String(code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+};
+
+PmCb.doesChatTokenMatchProvince = function (chatCodeNorm, prov) {
+	if (!chatCodeNorm || !prov) return false;
+	const tNorm = PmCb.normalizeSectorTokenForChat(prov.title);
+	const sNorm = PmCb.normalizeSectorTokenForChat(prov.short);
+	if (chatCodeNorm === tNorm || chatCodeNorm === sNorm) return true;
+	if (sNorm.length === 3 && (sNorm.endsWith('A') || sNorm.endsWith('X')) && chatCodeNorm === sNorm.slice(0, 2)) {
+		return true;
+	}
+	return false;
+};
+
+PmCb.absorbAnnouncedTargetsFromMessages = function (rawMessages) {
+	const cs = PmCb.ensureCbChatContainers();
+	const st = PmCb.state;
+	if (!cs || !st || !Array.isArray(rawMessages) || rawMessages.length === 0) return false;
+
+	const firstId = parseInt(rawMessages[0]?.id, 10) || 0;
+	const lastId = parseInt(rawMessages[rawMessages.length - 1]?.id, 10) || 0;
+	const newestFirst = rawMessages.length > 1 && (firstId > lastId || (firstId === 0 && lastId === 0));
+	const recent = newestFirst ? rawMessages.slice(0, 10) : rawMessages.slice(-10);
+	const nowSec = (typeof PmCb.getAccurateNowSec === 'function') ? PmCb.getAccurateNowSec() : (Date.now() / 1000);
+	const lineRe = /\b([01]?\d|2[0-3]):([0-5]\d)\b[^\n\rA-Za-z0-9]{0,16}\b([A-FX][1-5](?::?[A-Z])?)\b/gi;
+	const foundEntries = [];
+
+	for (const msg of recent) {
+		if (!msg || typeof msg !== 'object') continue;
+		const rawTs = Number(msg.createdAt ?? msg.timestamp ?? msg.sentAt ?? msg.date ?? 0);
+		if (Number.isFinite(rawTs) && rawTs > 1700000000) {
+			const msgSec = rawTs > 1e12 ? (rawTs / 1000) : rawTs;
+			if ((nowSec - msgSec) > 3.5 * 3600) continue;
+		}
+		const txt = String(msg.text ?? '');
+		if (!txt) continue;
+		lineRe.lastIndex = 0;
+		let m;
+		while ((m = lineRe.exec(txt)) !== null) {
+			const codeNorm = PmCb.normalizeSectorTokenForChat(m[3]);
+			if (codeNorm) foundEntries.push({ mins: (Number(m[1]) || 0) * 60 + (Number(m[2]) || 0), codeNorm });
+		}
+	}
+	if (foundEntries.length === 0) return false;
+
+	let dirty = false;
+	for (const prov of Object.values(st.provinces || {})) {
+		if (!prov || !prov.lockedUntil || prov.lockedUntil <= nowSec) continue;
+		const parts = PmCb.formatProvinceUnlockHhMm(prov.lockedUntil).split(':');
+		if (parts.length !== 2) continue;
+		const pMins = (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
+		for (const item of foundEntries) {
+			if (!PmCb.doesChatTokenMatchProvince(item.codeNorm, prov)) continue;
+			let diff = Math.abs(pMins - item.mins);
+			if (diff > 720) diff = 1440 - diff;
+			if (diff <= 3 && Math.abs((Number(cs.announcedLocks[prov.id]) || 0) - prov.lockedUntil) > 30) {
+				cs.announcedLocks[prov.id] = Math.round(prov.lockedUntil);
+				dirty = true;
+				break;
+			}
+		}
+	}
+	if (dirty) PmCb.saveCbChatState();
+	return dirty;
+};
+
+PmCb.handleConversationServiceEvent = function (data, postData, isWs) {
+	const cs = PmCb.ensureCbChatContainers();
+	if (!cs || !data) return;
+	PmCb.seedCbChatFromForgeHammer();
+
+	const m = String(data.requestMethod || '');
+	const resp = (data.responseData !== undefined) ? data.responseData : (isWs ? data : null);
+	if (!m) return;
+
+	let reqArgs = Array.isArray(data.requestData) ? data.requestData : null;
+	if (!reqArgs && postData) {
+		const reqList = Array.isArray(postData) ? postData : [postData];
+		const match = reqList.find((r) => r && r.requestClass === 'ConversationService' && r.requestMethod === m);
+		if (match && Array.isArray(match.requestData)) reqArgs = match.requestData;
+	}
+
+	if (m === 'getOverview' || m === 'getOverviewForCategory' || m === 'getCategory' || m === 'getTeasers') {
+		if (!resp || typeof resp !== 'object') return;
+		let activeKind = PmCb.extractConvCategoryKind(reqArgs && reqArgs[0]);
+		let visibleTeasers = null;
+
+		if (resp.category && typeof resp.category === 'object' && Array.isArray(resp.category.teasers)) {
+			activeKind = PmCb.extractConvCategoryKind(resp.category.type ?? resp.category.category) || activeKind;
+			visibleTeasers = resp.category.teasers;
+		} else if (Array.isArray(resp.clanTeasers) || Array.isArray(resp.guildTeasers)) {
+			activeKind = 'guild';
+			visibleTeasers = resp.clanTeasers || resp.guildTeasers;
+		} else if (resp.clan && Array.isArray(resp.clan.teasers)) {
+			activeKind = 'guild';
+			visibleTeasers = resp.clan.teasers;
+		} else if (Array.isArray(resp.teasers)) {
+			activeKind = PmCb.extractConvCategoryKind(resp.type ?? resp.category ?? resp.activeCategory) || activeKind || 'guild';
+			visibleTeasers = resp.teasers;
+		}
+
+		if (Array.isArray(visibleTeasers)) {
+			cs.overviewStamp = Date.now();
+			cs.activeCategory = activeKind || 'guild';
+			cs.visibleCount = visibleTeasers.length;
+			cs.cbRowIndex = -1;
+			cs.cbConvId = 0;
+			cs.cbTitle = '';
+			for (let idx = 0; idx < visibleTeasers.length; idx++) {
+				const t = visibleTeasers[idx];
+				if (!t || typeof t !== 'object') continue;
+				const cid = parseInt(t.id ?? t.conversationId, 10) || 0;
+				const tKind = PmCb.extractConvCategoryKind(t.type ?? t.category) || cs.activeCategory;
+				const title = String(t.title || '').trim();
+				if (cid > 0) cs.convMetaById[cid] = { type: tKind, title };
+				if (cs.cbRowIndex < 0 && tKind === 'guild' && PmCb.isCbBattleThreadTitle(title)) {
+					cs.cbRowIndex = idx;
+					cs.cbConvId = cid;
+					cs.cbTitle = title;
+				}
+			}
+			if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+		}
+		return;
+	}
+
+	if (m === 'getConversation') {
+		if (!resp || typeof resp !== 'object') return;
+		const cid = parseInt(resp.id, 10) || 0;
+		const meta = cs.convMetaById[cid] || {};
+		const title = String(resp.title || meta.title || '').trim();
+		const directKind = PmCb.extractConvCategoryKind(resp.category ?? resp.categoryType ?? resp.type) || meta.type;
+		const isPrivate = Boolean(resp.isDirect || resp.isPrivate || resp.type === 1 || (Array.isArray(resp.adminIds) && resp.adminIds.length === 0));
+		const isGuild = !isPrivate && (
+			directKind === 'guild' || cid === cs.cbConvId || resp.type === 3 || resp.type === 7 ||
+			resp.isClanConversation === true || resp.isGuildConversation === true ||
+			(cs.activeCategory === 'guild' && directKind !== 'social' && directKind !== 'official')
+		);
+		cs.openConvStamp = Date.now();
+		cs.openConvId = cid;
+		cs.openConvTitle = title;
+		cs.isCbThreadOpen = Boolean(isGuild && PmCb.isCbBattleThreadTitle(title));
+		if (cs.isCbThreadOpen && Array.isArray(resp.messages)) {
+			PmCb.absorbAnnouncedTargetsFromMessages(resp.messages);
+		}
+		if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+		return;
+	}
+
+	if (m === 'sendMessage') {
+		const reqText = (reqArgs && typeof reqArgs[1] === 'string')
+			? reqArgs[1]
+			: ((reqArgs && reqArgs[0] && typeof reqArgs[0].text === 'string') ? reqArgs[0].text : '');
+		const sentTxt = String((resp && typeof resp.text === 'string') ? resp.text : reqText);
+		if (cs.isCbThreadOpen && sentTxt) {
+			cs.lastSentStamp = Date.now();
+			PmCb.absorbAnnouncedTargetsFromMessages([{ text: sentTxt, createdAt: Date.now() / 1000 }]);
+			if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+		}
+		return;
+	}
+
+	if (m === 'getNewMessage') {
+		const msg = Array.isArray(resp) ? (typeof resp[1] === 'object' ? resp[1] : resp[0]) : (resp?.message || resp);
+		const msgCid = parseInt(msg?.conversationId ?? msg?.conversation_id ?? (Array.isArray(resp) ? resp[0] : 0), 10) || 0;
+		if (msg && ((cs.cbConvId > 0 && msgCid === cs.cbConvId) || (cs.isCbThreadOpen && (!msgCid || msgCid === cs.openConvId)))) {
+			PmCb.absorbAnnouncedTargetsFromMessages([msg]);
+		}
+		return;
+	}
+
+	if (m === 'markMessageRead') {
+		cs.isCbThreadOpen = false;
+		if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	}
+};
+
+PmCb.loadCbChatState();
+
+var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
+
+PmCb.collectLockedFocus20Targets = function (nowSec) {
+	const st = PmCb.state;
+	if (!st || !st.mapId || st.ownParticipantId === null || st.ownParticipantId === undefined) return [];
+	const ownId = st.ownParticipantId;
+	const earlySec = (PmCb.UNLOCK_EARLY_MS || 0) / 1000;
+	const list = [];
+
+	for (const prov of Object.values(st.provinces || {})) {
+		if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
+		const pid = prov.id;
+		if ((st.signals[pid] || '') !== 'focus') continue;
+		const pen = (typeof prov.gainAttritionChance === 'number') ? prov.gainAttritionChance : 100;
+		if (pen > 20) continue;
+		if (typeof PmCb.isAdjacentToOwn === 'function' && !PmCb.isAdjacentToOwn(pid)) continue;
+		const hm = (typeof PmCb.getEffectiveStopMargin === 'function')
+			? PmCb.getEffectiveStopMargin(pid, st.mapId)
+			: { isAllyHeld: false, isManualHeld: false };
+		if (hm.isAllyHeld || hm.isManualHeld) continue;
+		if (!prov.lockedUntil || prov.lockedUntil <= (nowSec + Math.max(15, earlySec))) continue;
+
+		const remSec = Math.max(0, prov.lockedUntil - nowSec);
+		const hhmm = PmCb.formatProvinceUnlockHhMm(prov.lockedUntil);
+		if (!hhmm) continue;
+		list.push({
+			pid,
+			title: String(prov.title || prov.short || ('S' + pid)),
+			short: String(prov.short || prov.title || ('S' + pid)),
+			lockedUntil: Math.round(prov.lockedUntil),
+			remainingSec: remSec,
+			hhmm,
+			isAttack: Boolean(prov.isAttackBattleType)
+		});
+	}
+
+	list.sort((a, b) => (a.lockedUntil !== b.lockedUntil) ? (a.lockedUntil - b.lockedUntil) : (a.pid - b.pid));
+	return list;
+};
+
+PmCb.formatCbChatMessage = function (items) {
+	if (!Array.isArray(items) || items.length === 0) return '';
+	const lines = items.map((it) => {
+		const icon = it.isAttack ? PmCb.CB_CHAT_ATTACK_EMOJI : PmCb.CB_CHAT_DEFENSE_EMOJI;
+		return `${it.hhmm} ${icon} ${it.title}`;
+	});
+	const sig = PmCb.CB_CHAT_SIGNATURE_EMOJI;
+	lines[0] = `${sig} ${lines[0]}`;
+	lines[lines.length - 1] = `${lines[lines.length - 1]} ${sig}`;
+	return lines.join('\n');
+};
+
+PmCb.buildCbChatAnnouncePlan = function (nowMs) {
+	const cs = PmCb.ensureCbChatContainers();
+	const st = PmCb.state;
+	if (!cs || !st || !PmCb.settings) return null;
+
+	const tNow = nowMs || Date.now();
+	const isManual = cs.manualForceUntil > tNow;
+	const autoEnabled = Boolean(PmCb.settings.autoAnnounceCbChat);
+	if (!isManual && (!autoEnabled || !st.armed)) return null;
+	if (!isManual && cs.cooldownUntil > tNow) return null;
+
+	const busyPhase = (st.phase === 'FIGHT' || st.phase === 'OPEN' || st.phase === 'PREP' || st.phase === 'BUILD' || st.phase === 'SIGNAL');
+	if (!isManual && busyPhase) return null;
+	if (!isManual && typeof PmCb.getAutoSignalTask === 'function' && PmCb.getAutoSignalTask(tNow) !== null) {
+		return null;
+	}
+
+	const nowSec = (typeof PmCb.nowSecForAutopilot === 'function') ? PmCb.nowSecForAutopilot() : (tNow / 1000);
+	const allFocus20 = PmCb.collectLockedFocus20Targets(nowSec);
+	if (allFocus20.length === 0) return null;
+
+	const unannounced = allFocus20.filter((it) => Math.abs((Number(cs.announcedLocks[it.pid]) || 0) - it.lockedUntil) > 60);
+	if (unannounced.length === 0) {
+		if (cs.isCbThreadOpen) {
+			return {
+				wantSend: true,
+				manual: isManual,
+				alreadyInThread: true,
+				taskId: isManual ? `manual_${cs.manualReqStamp}` : 'already_in_thread',
+				text: '',
+				count: 0,
+				pids: allFocus20.map((it) => it.pid),
+				locks: allFocus20.map((it) => it.lockedUntil)
+			};
+		}
+		return null;
+	}
+
+	if (!isManual && !cs.isCbThreadOpen) {
+		if ((tNow - (cs.lastAutoPostAt || 0)) < (PmCb.CB_CHAT_AUTO_MIN_GAP_MS || 420000)) return null;
+		const earliest = unannounced[0];
+		if (earliest.remainingSec > (PmCb.CB_CHAT_LEAD_MAX_SEC || 310) || earliest.remainingSec < (PmCb.CB_CHAT_LEAD_MIN_SEC || 42)) {
+			return null;
+		}
+		if (typeof PmCb.getWatchedTargets === 'function') {
+			const watched = PmCb.getWatchedTargets();
+			const hasImminentFight = watched.some((t) =>
+				t.eligibleNow ||
+				(!t.unlocked && !t.atHoldCap && t.adjacent && (t.isFocus || PmCb.settings.fightUnmarked) &&
+					(PmCb.settings.ignoreLimits || t.penalty <= PmCb.settings.maxPenalty) &&
+					t.remainingSec > 0 && t.remainingSec < 40)
+			);
+			if (hasImminentFight) return null;
+		}
+	}
+
+	const text = PmCb.formatCbChatMessage(unannounced);
+	const taskId = isManual
+		? `manual_${cs.manualReqStamp}`
+		: unannounced.map((it) => `${it.pid}:${it.lockedUntil}`).join(',');
+
+	return {
+		wantSend: Boolean(text),
+		manual: isManual,
+		alreadyInThread: false,
+		taskId,
+		text,
+		count: unannounced.length,
+		pids: unannounced.map((it) => it.pid),
+		locks: unannounced.map((it) => it.lockedUntil)
+	};
+};
+
+PmCb.buildCbChatTelemetry = function () {
+	const cs = PmCb.ensureCbChatContainers();
+	if (!cs) return null;
+	const plan = PmCb.buildCbChatAnnouncePlan(Date.now());
+	return {
+		wantSend: Boolean(plan && plan.wantSend),
+		manual: Boolean(plan && plan.manual),
+		alreadyInThread: Boolean(plan && plan.alreadyInThread),
+		taskId: plan ? plan.taskId : '',
+		text: plan ? plan.text : '',
+		count: plan ? (plan.count || 0) : 0,
+		pids: plan ? plan.pids : [],
+		locks: plan ? plan.locks : [],
+		overviewStamp: Number(cs.overviewStamp) || 0,
+		activeCategory: String(cs.activeCategory || ''),
+		visibleCount: Number(cs.visibleCount) || 0,
+		cbRowIndex: (typeof cs.cbRowIndex === 'number') ? cs.cbRowIndex : -1,
+		cbTitle: String(cs.cbTitle || ''),
+		openConvStamp: Number(cs.openConvStamp) || 0,
+		isCbThreadOpen: Boolean(cs.isCbThreadOpen),
+		openConvTitle: String(cs.openConvTitle || ''),
+		lastSentStamp: Number(cs.lastSentStamp) || 0
+	};
+};
+
+PmCb.applyAckChatTask = function (ack) {
+	const cs = PmCb.ensureCbChatContainers();
+	if (!cs || !ack || typeof ack !== 'object') return;
+	const status = String(ack.status || '').toLowerCase();
+	const nowMs = Date.now();
+	cs.manualForceUntil = 0;
+
+	if (status === 'sent' || status === 'already_announced') {
+		const pids = Array.isArray(ack.pids) ? ack.pids : [];
+		const locks = Array.isArray(ack.locks) ? ack.locks : [];
+		for (let i = 0; i < pids.length; i++) {
+			const pid = Number(pids[i]);
+			const lk = Number(locks[i]);
+			if (Number.isInteger(pid) && pid >= 0 && Number.isFinite(lk) && lk > 0) {
+				cs.announcedLocks[pid] = Math.round(lk);
+			}
+		}
+		if (status === 'sent' && !ack.manual) {
+			cs.lastAutoPostAt = nowMs;
+		}
+		cs.cooldownUntil = nowMs + 15000;
+		PmCb.saveCbChatState();
+		PmCb.state.statusText = status === 'sent'
+			? '📢 Časy 🎯 20% bojů zapsány do vlákna Cechovní bitvy'
+			: '📢 Časy 🎯 20% bojů už byly ve vláknu Cechovní bitvy vypsané';
+	} else if (status === 'thread_not_found') {
+		cs.cooldownUntil = nowMs + 180000;
+		PmCb.state.statusText = '⚠️ Vlákno „Cechovní bitvy“ nebylo v Centru zpráv nalezeno';
+	} else {
+		cs.cooldownUntil = nowMs + 45000;
+	}
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+};
+
+PmCb.toggleAutoAnnounceCbChat = function (forceVal, fromBridge) {
+	PmCb.settings.autoAnnounceCbChat = (typeof forceVal === 'boolean')
+		? forceVal
+		: !Boolean(PmCb.settings.autoAnnounceCbChat);
+	const cs = PmCb.ensureCbChatContainers();
+	if (cs) cs.cooldownUntil = 0;
+	if (typeof PmCb.saveSettings === 'function') PmCb.saveSettings();
+	if (!fromBridge && typeof PmCb.playTone === 'function') PmCb.playTone('calib');
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (!fromBridge && typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	return PmCb.settings.autoAnnounceCbChat;
+};
+
+PmCb.triggerManualCbChatAnnounce = function (fromBridge) {
+	const cs = PmCb.ensureCbChatContainers();
+	if (!cs) return false;
+	const nowSec = (typeof PmCb.nowSecForAutopilot === 'function') ? PmCb.nowSecForAutopilot() : (Date.now() / 1000);
+	const focus20 = PmCb.collectLockedFocus20Targets(nowSec);
+	if (focus20.length === 0) {
+		PmCb.state.statusText = '📢 Žádný zamčený sousední 20% sektor s terčem 🎯 k vypsání do chatu';
+		if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+		return false;
+	}
+	for (const it of focus20) {
+		delete cs.announcedLocks[it.pid];
+	}
+	cs.cooldownUntil = 0;
+	cs.manualReqStamp = Date.now();
+	cs.manualForceUntil = cs.manualReqStamp + 25000;
+	PmCb.state.statusText = `📢 Otevírám Centrum zpráv (C) → Cechovní bitvy (${focus20.length}× 🎯 20%)...`;
+	if (!fromBridge && typeof PmCb.playTone === 'function') PmCb.playTone('calib');
+	if (typeof PmCb.renderPanel === 'function') PmCb.renderPanel(true);
+	if (typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
+	return true;
+};
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -6250,6 +6861,7 @@ PmCb.renderPanel = function (forceRebuild) {
 	const allOpen = PmCb.settings.fightUnmarked;
 	const guardCenter = Boolean(PmCb.settings.guardCenterRings);
 	const autoMark20 = Boolean(PmCb.settings.autoMarkTarget20);
+	const autoChatCb = Boolean(PmCb.settings.autoAnnounceCbChat);
 	const autoCamps = Boolean(PmCb.settings.autoBuildCamps);
 	const campMode = (typeof PmCb.normalizeCampBuildMode === 'function')
 		? PmCb.normalizeCampBuildMode(PmCb.settings.campBuildMode)
@@ -6271,7 +6883,7 @@ PmCb.renderPanel = function (forceRebuild) {
 		alG: cbGuilds.map((g) => `${g.guildId}:${g.spawnShort}`), alSel: allyGuildIds,
 		c: hasCalib, a: PmCb.state.armed, ph: PmCb.state.phase,
 		act: PmCb.state.activeTargetId, bAct: PmCb.state.activeBuildTargetId, ft: PmCb.fineTuneTargetId,
-		unl: unl, ao: allOpen, gc: guardCenter, am20: autoMark20, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
+		unl: unl, ao: allOpen, gc: guardCenter, am20: autoMark20, chCb: autoChatCb, ac: autoCamps, cm: campMode, l12: inLast12h, hasSb: Boolean(sb.text),
 		tr: PmCb.state.activeTrial, str: PmCb.state.selectedTrial,
 		tIds: targets.map((t) => `${t.id}:${t.isFocus}:${t.isManualHeld}:${t.isAllyHeld}:${t.isCenterHeld}:${t.atHoldCap}:${t.eligibleNow}:${t.penalty}:${t.unlocked}:${t.enemyRacing}`)
 	});
@@ -6449,6 +7061,12 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-mode${autoMark20 ? ' active' : ''}" id="pmcb-btn-mark20" title="Automaticky dává terč 🎯 výhradně na sousední 20% sektory (max. 4 nejdřívější sektory dopředu; nikdy nepřepíše stopku 🖐️ jiného velitele) a sám ho sundá při odříznutí nebo zvýšení postihu nad 20 %">
 			${autoMark20 ? '🎯 Značit 20% (max 4 dopředu): ZAPNUTO' : '🎯 Značit 20% sektory: VYPNUTO'}
 		</button>
+		<div class="pmcb-row" style="gap:4px;">
+			<button class="pmcb-btn pmcb-btn-mode${autoChatCb ? ' active' : ''}" id="pmcb-btn-chat-cb" style="flex:1;margin:0;" title="5 minut před prvním bojem otevře Centrum zpráv (C) → Cechovní bitvy a vypíše časy zamčených 🎯 20% sektorů (⚔️ červená / 🛡️ modrá, s podpisem 🏹)">
+				${autoChatCb ? '📢 Chat CB (5m • 🏹): ZAPNUTO' : '📢 Chat CB (5m před 🎯 20%): VYP'}
+			</button>
+			<button class="pmcb-btn pmcb-btn-sec" id="pmcb-btn-chat-now" style="margin:0;padding:5px 8px;" title="Hned otevřít Cechovní bitvy (C) a vypsat aktuální zamčené 🎯 20% sektory">📢 Teď</button>
+		</div>
 		<button class="pmcb-btn pmcb-btn-unl${unl ? ' active' : ''}" id="pmcb-btn-unl" title="Vypne kontrolu % postihu sektoru i limitu oslabení (pro nízkou zkoušku)">
 			${unl ? '♾️ BEZ LIMITŮ ZAPNUTO (nekonečné boje)' : '♾️ Zapnout BEZ LIMITŮ (nízká zkouška)'}
 		</button>
@@ -6530,6 +7148,20 @@ PmCb.renderPanel = function (forceRebuild) {
 		mark20Btn.onclick = () => {
 			PmCb.touchPanelActivity(false);
 			if (typeof PmCb.toggleAutoMarkTarget20 === 'function') PmCb.toggleAutoMarkTarget20();
+		};
+	}
+	const chatCbBtn = document.getElementById('pmcb-btn-chat-cb');
+	if (chatCbBtn) {
+		chatCbBtn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.toggleAutoAnnounceCbChat === 'function') PmCb.toggleAutoAnnounceCbChat();
+		};
+	}
+	const chatNowBtn = document.getElementById('pmcb-btn-chat-now');
+	if (chatNowBtn) {
+		chatNowBtn.onclick = () => {
+			PmCb.touchPanelActivity(false);
+			if (typeof PmCb.triggerManualCbChatAnnounce === 'function') PmCb.triggerManualCbChatAnnounce(false);
 		};
 	}
 	document.getElementById('pmcb-btn-unl').onclick = () => { PmCb.touchPanelActivity(false); PmCb.toggleIgnoreLimits(); };
@@ -6662,7 +7294,6 @@ if (document.readyState === 'loading') {
 	PmCb.boot();
 }
 
-
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.suppressHammerBoxesUntilMs = Number(PmCb.suppressHammerBoxesUntilMs) || 0;
@@ -6794,7 +7425,6 @@ PmCb.onGbgStatePacketGuard = function (dto) {
 		}, 980);
 	}
 };
-
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
@@ -6963,6 +7593,8 @@ PmCb.buildDispecerPayload = function () {
 		fightUnmarked: Boolean(cfg.fightUnmarked),
 		guardCenterRings: Boolean(cfg.guardCenterRings),
 		autoMarkTarget20: Boolean(cfg.autoMarkTarget20),
+		autoAnnounceCbChat: Boolean(cfg.autoAnnounceCbChat),
+		chatAnnounce: (typeof PmCb.buildCbChatTelemetry === 'function') ? PmCb.buildCbChatTelemetry() : null,
 		ignoreLimits: Boolean(cfg.ignoreLimits),
 		autoBuildCamps: Boolean(cfg.autoBuildCamps),
 		campBuildMode: (typeof PmCb.normalizeCampBuildMode === 'function') ? PmCb.normalizeCampBuildMode(cfg.campBuildMode) : 'classic',
@@ -7068,6 +7700,19 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (patch.ackSignalTask && typeof patch.ackSignalTask === 'object' && typeof PmCb.applyAckSignalTask === 'function') {
 		PmCb.applyAckSignalTask(patch.ackSignalTask);
 	}
+	if (patch.ackChatTask && typeof patch.ackChatTask === 'object' && typeof PmCb.applyAckChatTask === 'function') {
+		PmCb.applyAckChatTask(patch.ackChatTask);
+	}
+	if (
+		typeof patch.forceChatAnnounceStamp === 'number' &&
+		Number.isFinite(patch.forceChatAnnounceStamp) &&
+		patch.forceChatAnnounceStamp > (PmCb._lastForceChatStamp || 0)
+	) {
+		PmCb._lastForceChatStamp = patch.forceChatAnnounceStamp;
+		if (typeof PmCb.triggerManualCbChatAnnounce === 'function') {
+			PmCb.triggerManualCbChatAnnounce(true);
+		}
+	}
 
 	let dirty = false;
 
@@ -7129,6 +7774,10 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (typeof patch.autoMarkTarget20 === 'boolean' && patch.autoMarkTarget20 !== Boolean(PmCb.settings.autoMarkTarget20)) {
 		if (typeof PmCb.toggleAutoMarkTarget20 === 'function') PmCb.toggleAutoMarkTarget20(patch.autoMarkTarget20, true);
 		else { PmCb.settings.autoMarkTarget20 = patch.autoMarkTarget20; dirty = true; }
+	}
+	if (typeof patch.autoAnnounceCbChat === 'boolean' && patch.autoAnnounceCbChat !== Boolean(PmCb.settings.autoAnnounceCbChat)) {
+		if (typeof PmCb.toggleAutoAnnounceCbChat === 'function') PmCb.toggleAutoAnnounceCbChat(patch.autoAnnounceCbChat, true);
+		else { PmCb.settings.autoAnnounceCbChat = patch.autoAnnounceCbChat; dirty = true; }
 	}
 	if (typeof patch.ignoreLimits === 'boolean' && patch.ignoreLimits !== Boolean(PmCb.settings.ignoreLimits)) {
 		if (typeof PmCb.toggleIgnoreLimits === 'function') PmCb.toggleIgnoreLimits();
@@ -7329,4 +7978,5 @@ PmCb.bootLocalBridge = function () {
 };
 
 PmCb.bootLocalBridge();
+
 })();

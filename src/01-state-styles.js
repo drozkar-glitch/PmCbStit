@@ -3,7 +3,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.4.2';
+PmCb.VERSION = '1.4.3';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -57,6 +57,7 @@ PmCb.getWorldDefaults = function () {
 		fightUnmarked: true,
 		guardCenterRings: false,
 		autoMarkTarget20: false,
+		autoAnnounceCbChat: false,
 		autoBuildCamps: false,
 		campBuildMode: 'classic',
 		campMinTreasury: 80000,
@@ -129,6 +130,7 @@ PmCb.loadSettings = function () {
 		merged.ignoreLimits = Boolean(merged.ignoreLimits);
 		merged.guardCenterRings = Boolean(merged.guardCenterRings);
 		merged.autoMarkTarget20 = Boolean(merged.autoMarkTarget20);
+		merged.autoAnnounceCbChat = Boolean(merged.autoAnnounceCbChat);
 		merged.autoBuildCamps = Boolean(merged.autoBuildCamps);
 		const rawCMode = String(merged.campBuildMode || 'classic').trim().toLowerCase();
 		merged.campBuildMode = (rawCMode === 'vp' || rawCMode === 'goods') ? rawCMode : 'classic';
@@ -217,6 +219,9 @@ PmCb.syncHeldSectorsSeasonBoundary = function (exactEndSec) {
 		PmCb.saveSettings();
 		if (typeof PmCb.clearAutoMarkRoundState === 'function') {
 			PmCb.clearAutoMarkRoundState();
+		}
+		if (typeof PmCb.clearCbChatRoundState === 'function') {
+			PmCb.clearCbChatRoundState();
 		}
 	}
 };

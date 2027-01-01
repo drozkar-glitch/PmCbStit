@@ -168,6 +168,8 @@ PmCb.buildDispecerPayload = function () {
 		fightUnmarked: Boolean(cfg.fightUnmarked),
 		guardCenterRings: Boolean(cfg.guardCenterRings),
 		autoMarkTarget20: Boolean(cfg.autoMarkTarget20),
+		autoAnnounceCbChat: Boolean(cfg.autoAnnounceCbChat),
+		chatAnnounce: (typeof PmCb.buildCbChatTelemetry === 'function') ? PmCb.buildCbChatTelemetry() : null,
 		ignoreLimits: Boolean(cfg.ignoreLimits),
 		autoBuildCamps: Boolean(cfg.autoBuildCamps),
 		campBuildMode: (typeof PmCb.normalizeCampBuildMode === 'function') ? PmCb.normalizeCampBuildMode(cfg.campBuildMode) : 'classic',
@@ -273,6 +275,19 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (patch.ackSignalTask && typeof patch.ackSignalTask === 'object' && typeof PmCb.applyAckSignalTask === 'function') {
 		PmCb.applyAckSignalTask(patch.ackSignalTask);
 	}
+	if (patch.ackChatTask && typeof patch.ackChatTask === 'object' && typeof PmCb.applyAckChatTask === 'function') {
+		PmCb.applyAckChatTask(patch.ackChatTask);
+	}
+	if (
+		typeof patch.forceChatAnnounceStamp === 'number' &&
+		Number.isFinite(patch.forceChatAnnounceStamp) &&
+		patch.forceChatAnnounceStamp > (PmCb._lastForceChatStamp || 0)
+	) {
+		PmCb._lastForceChatStamp = patch.forceChatAnnounceStamp;
+		if (typeof PmCb.triggerManualCbChatAnnounce === 'function') {
+			PmCb.triggerManualCbChatAnnounce(true);
+		}
+	}
 
 	let dirty = false;
 
@@ -334,6 +349,10 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (typeof patch.autoMarkTarget20 === 'boolean' && patch.autoMarkTarget20 !== Boolean(PmCb.settings.autoMarkTarget20)) {
 		if (typeof PmCb.toggleAutoMarkTarget20 === 'function') PmCb.toggleAutoMarkTarget20(patch.autoMarkTarget20, true);
 		else { PmCb.settings.autoMarkTarget20 = patch.autoMarkTarget20; dirty = true; }
+	}
+	if (typeof patch.autoAnnounceCbChat === 'boolean' && patch.autoAnnounceCbChat !== Boolean(PmCb.settings.autoAnnounceCbChat)) {
+		if (typeof PmCb.toggleAutoAnnounceCbChat === 'function') PmCb.toggleAutoAnnounceCbChat(patch.autoAnnounceCbChat, true);
+		else { PmCb.settings.autoAnnounceCbChat = patch.autoAnnounceCbChat; dirty = true; }
 	}
 	if (typeof patch.ignoreLimits === 'boolean' && patch.ignoreLimits !== Boolean(PmCb.settings.ignoreLimits)) {
 		if (typeof PmCb.toggleIgnoreLimits === 'function') PmCb.toggleIgnoreLimits();
