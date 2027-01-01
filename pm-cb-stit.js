@@ -9,7 +9,7 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.VERSION = '1.4.1';
+PmCb.VERSION = '1.4.2';
 PmCb.COPYRIGHT = '© 2026 Created by Pavel Mareš';
 PmCb.STORAGE_KEY = 'PmCbStit.Settings.v1';
 PmCb.CALIB_KEY = 'PmCbStit.Calibration.v1';
@@ -3900,7 +3900,9 @@ PmCb.toggleGuardCenterRings = function (forceVal) {
 	PmCb.settings.guardCenterRings = (typeof forceVal === 'boolean') ? forceVal : !Boolean(PmCb.settings.guardCenterRings);
 	if (PmCb.state) {
 		PmCb.state.markCooldownUntil = {};
+		PmCb.state.officerBlockedHoldStopPids = {};
 		if (PmCb.settings.guardCenterRings) PmCb.state.noOfficerRights = false;
+		if (typeof PmCb.saveAutoMarkState === 'function') PmCb.saveAutoMarkState();
 	}
 	PmCb.saveSettings();
 	PmCb.playTone('calib');
@@ -4959,7 +4961,7 @@ PmCb.computeCampPlanForProvince = function (pid) {
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.AUTO_MARK_KEY = 'PmCbStit.AutoMark20.v1';
+PmCb.AUTO_MARK_KEY = 'PmCbStit.AutoMark20.v2';
 PmCb.ENEMY_RACE_KEEP_MS = 25000;
 PmCb.ENEMY_RACE_ACTIVE_MS = 18000;
 PmCb.ENEMY_RACE_STRONG_MS = 15000;
@@ -5000,6 +5002,9 @@ PmCb.loadAutoMarkState = function () {
 	const st = PmCb.ensureAutoMarkContainers();
 	if (!st) return;
 	const curRk = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
+	try {
+		localStorage.removeItem('PmCbStit.AutoMark20.v1');
+	} catch (_) {}
 	try {
 		const raw = localStorage.getItem(PmCb.AUTO_MARK_KEY);
 		if (!raw) {
@@ -5220,8 +5225,10 @@ PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig) {
 				st.activeSignalTask = null;
 			}
 		} else {
+			const hadOwnAutoMark = (ownerId >= 0 && st.autoMarked20Pids[pid] === ownerId);
+			if (pid in st.autoMarked20Pids) { delete st.autoMarked20Pids[pid]; dirty = true; }
 			if (pid in st.autoHoldStopPids) { delete st.autoHoldStopPids[pid]; dirty = true; }
-			if (ownerId >= 0 && st.officerBlockedMarkPids[pid] !== ownerId) {
+			if (hadOwnAutoMark && PmCb.settings && PmCb.settings.autoMarkTarget20 && st.officerBlockedMarkPids[pid] !== ownerId) {
 				st.officerBlockedMarkPids[pid] = ownerId;
 				dirty = true;
 			}
@@ -5236,7 +5243,9 @@ PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig) {
 		);
 		if (!isSelfUnstop && ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) {
 			delete st.autoHoldStopPids[pid];
-			st.officerBlockedHoldStopPids[pid] = ownerId;
+			if (PmCb.settings && PmCb.settings.guardCenterRings) {
+				st.officerBlockedHoldStopPids[pid] = ownerId;
+			}
 			dirty = true;
 		} else if (pid in st.autoHoldStopPids) {
 			delete st.autoHoldStopPids[pid];
@@ -5253,9 +5262,11 @@ PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig) {
 		);
 		if (!isSelfUnmark && ownerId >= 0 && st.autoMarked20Pids[pid] === ownerId) {
 			delete st.autoMarked20Pids[pid];
-			st.officerBlockedMarkPids[pid] = ownerId;
+			if (PmCb.settings && PmCb.settings.autoMarkTarget20) {
+				st.officerBlockedMarkPids[pid] = ownerId;
+			}
 			dirty = true;
-		} else if (isSelfUnmark && (pid in st.autoMarked20Pids)) {
+		} else if (pid in st.autoMarked20Pids) {
 			delete st.autoMarked20Pids[pid];
 			dirty = true;
 		}
@@ -5265,7 +5276,9 @@ PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig) {
 	} else if (nextSig === 'focus') {
 		if (ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) {
 			delete st.autoHoldStopPids[pid];
-			st.officerBlockedHoldStopPids[pid] = ownerId;
+			if (PmCb.settings && PmCb.settings.guardCenterRings) {
+				st.officerBlockedHoldStopPids[pid] = ownerId;
+			}
 			dirty = true;
 		}
 		if (
@@ -5678,11 +5691,13 @@ PmCb.toggleAutoMarkTarget20 = function (forceVal, fromBridge) {
 	const st = PmCb.ensureAutoMarkContainers();
 	if (st) {
 		st.markCooldownUntil = {};
+		st.officerBlockedMarkPids = {};
 		if (PmCb.settings.autoMarkTarget20) {
 			st.noOfficerRights = false;
 		} else {
 			st.activeSignalTask = null;
 		}
+		PmCb.saveAutoMarkState();
 	}
 	if (typeof PmCb.saveSettings === 'function') PmCb.saveSettings();
 	if (!fromBridge && typeof PmCb.playTone === 'function') PmCb.playTone('calib');

@@ -622,7 +622,9 @@ PmCb.toggleGuardCenterRings = function (forceVal) {
 	PmCb.settings.guardCenterRings = (typeof forceVal === 'boolean') ? forceVal : !Boolean(PmCb.settings.guardCenterRings);
 	if (PmCb.state) {
 		PmCb.state.markCooldownUntil = {};
+		PmCb.state.officerBlockedHoldStopPids = {};
 		if (PmCb.settings.guardCenterRings) PmCb.state.noOfficerRights = false;
+		if (typeof PmCb.saveAutoMarkState === 'function') PmCb.saveAutoMarkState();
 	}
 	PmCb.saveSettings();
 	PmCb.playTone('calib');
