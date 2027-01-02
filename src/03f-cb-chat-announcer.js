@@ -83,7 +83,10 @@ PmCb.collectLockedFocus20Targets = function (nowSec) {
 	for (const prov of Object.values(st.provinces || {})) {
 		if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
 		const pid = prov.id;
-		if ((st.signals[pid] || '') !== 'focus') continue;
+		const effSig = (typeof PmCb.getEffectiveProvinceSignal === 'function')
+			? PmCb.getEffectiveProvinceSignal(pid)
+			: (st.signals[pid] || '');
+		if (effSig !== 'focus') continue;
 		const pen = (typeof prov.gainAttritionChance === 'number') ? prov.gainAttritionChance : 100;
 		if (pen > 20) continue;
 		if (typeof PmCb.isAdjacentToOwn === 'function' && !PmCb.isAdjacentToOwn(pid)) continue;

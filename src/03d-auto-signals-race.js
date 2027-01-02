@@ -3,25 +3,29 @@
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
-PmCb.AUTO_MARK_KEY = 'PmCbStit.AutoMark20.v2';
+PmCb.AUTO_MARK_KEY = 'PmCbStit.AutoMark20.v3';
 PmCb.ENEMY_RACE_KEEP_MS = 25000;
 PmCb.ENEMY_RACE_ACTIVE_MS = 18000;
 PmCb.ENEMY_RACE_STRONG_MS = 15000;
 PmCb.ENEMY_RACE_STRONG_MIN_HITS = 2;
 PmCb.SIGNAL_TASK_WINDOW_MS = 7500;
-PmCb.MAX_AUTO_MARK_AHEAD = 4;
+PmCb.SELF_SIGNAL_EXPECT_MS = 12000;
+PmCb.FOREIGN_SIGNAL_QUIET_MS = 15 * 60 * 1000;
+PmCb.MAX_OWN_AUTO_TARGETS = 1;
+PmCb.MAX_TOTAL_TARGETS_CAP = 3;
 
 PmCb.ensureAutoMarkContainers = function () {
 	const st = PmCb.state;
 	if (!st) return null;
 	if (!st.autoMarked20Pids || typeof st.autoMarked20Pids !== 'object') st.autoMarked20Pids = {};
 	if (!st.autoHoldStopPids || typeof st.autoHoldStopPids !== 'object') st.autoHoldStopPids = {};
-	if (!st.knownAdj20Pids || typeof st.knownAdj20Pids !== 'object') st.knownAdj20Pids = {};
-	if (!st.officerBlockedMarkPids || typeof st.officerBlockedMarkPids !== 'object') st.officerBlockedMarkPids = {};
 	if (!st.officerBlockedHoldStopPids || typeof st.officerBlockedHoldStopPids !== 'object') st.officerBlockedHoldStopPids = {};
 	if (!st.markCooldownUntil || typeof st.markCooldownUntil !== 'object') st.markCooldownUntil = {};
+	if (!st.recentSelfSignalPlan || typeof st.recentSelfSignalPlan !== 'object') st.recentSelfSignalPlan = {};
+	if (!st.recentSelfMarkAt || typeof st.recentSelfMarkAt !== 'object') st.recentSelfMarkAt = {};
 	if (!st.recentSelfUnmarkAt || typeof st.recentSelfUnmarkAt !== 'object') st.recentSelfUnmarkAt = {};
 	if (!st.recentSelfStopChangeAt || typeof st.recentSelfStopChangeAt !== 'object') st.recentSelfStopChangeAt = {};
+	if (typeof st.lastForeignSignalAt !== 'number' || !Number.isFinite(st.lastForeignSignalAt)) st.lastForeignSignalAt = 0;
 	if (typeof st.noOfficerRights !== 'boolean') st.noOfficerRights = false;
 	if (st.activeSignalTask === undefined) st.activeSignalTask = null;
 	return st;
@@ -46,6 +50,7 @@ PmCb.loadAutoMarkState = function () {
 	const curRk = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
 	try {
 		localStorage.removeItem('PmCbStit.AutoMark20.v1');
+		localStorage.removeItem('PmCbStit.AutoMark20.v2');
 	} catch (_) {}
 	try {
 		const raw = localStorage.getItem(PmCb.AUTO_MARK_KEY);
@@ -58,17 +63,15 @@ PmCb.loadAutoMarkState = function () {
 			st.autoMarkRoundKey = curRk;
 			st.autoMarked20Pids = {};
 			st.autoHoldStopPids = {};
-			st.knownAdj20Pids = {};
-			st.officerBlockedMarkPids = {};
 			st.officerBlockedHoldStopPids = {};
+			st.lastForeignSignalAt = 0;
 			return;
 		}
 		st.autoMarkRoundKey = parsed.roundKey || curRk;
 		st.autoMarked20Pids = PmCb.sanitizePidOwnerMap(parsed.autoMarked20Pids);
 		st.autoHoldStopPids = PmCb.sanitizePidOwnerMap(parsed.autoHoldStopPids);
-		st.knownAdj20Pids = PmCb.sanitizePidOwnerMap(parsed.knownAdj20Pids);
-		st.officerBlockedMarkPids = PmCb.sanitizePidOwnerMap(parsed.officerBlockedMarkPids);
 		st.officerBlockedHoldStopPids = PmCb.sanitizePidOwnerMap(parsed.officerBlockedHoldStopPids);
+		st.lastForeignSignalAt = Math.max(0, Number(parsed.lastForeignSignalAt) || 0);
 	} catch (_) {
 		st.autoMarkRoundKey = curRk;
 	}
@@ -81,9 +84,8 @@ PmCb.saveAutoMarkState = function () {
 	if (curRk && st.autoMarkRoundKey && st.autoMarkRoundKey !== curRk) {
 		st.autoMarked20Pids = {};
 		st.autoHoldStopPids = {};
-		st.knownAdj20Pids = {};
-		st.officerBlockedMarkPids = {};
 		st.officerBlockedHoldStopPids = {};
+		st.lastForeignSignalAt = 0;
 	}
 	st.autoMarkRoundKey = curRk;
 	try {
@@ -91,9 +93,8 @@ PmCb.saveAutoMarkState = function () {
 			roundKey: curRk,
 			autoMarked20Pids: st.autoMarked20Pids,
 			autoHoldStopPids: st.autoHoldStopPids,
-			knownAdj20Pids: st.knownAdj20Pids,
-			officerBlockedMarkPids: st.officerBlockedMarkPids,
-			officerBlockedHoldStopPids: st.officerBlockedHoldStopPids
+			officerBlockedHoldStopPids: st.officerBlockedHoldStopPids,
+			lastForeignSignalAt: st.lastForeignSignalAt
 		}));
 	} catch (_) {}
 };
@@ -103,14 +104,60 @@ PmCb.clearAutoMarkRoundState = function () {
 	if (!st) return;
 	st.autoMarked20Pids = {};
 	st.autoHoldStopPids = {};
-	st.knownAdj20Pids = {};
-	st.officerBlockedMarkPids = {};
 	st.officerBlockedHoldStopPids = {};
 	st.markCooldownUntil = {};
+	st.recentSelfSignalPlan = {};
+	st.recentSelfMarkAt = {};
 	st.recentSelfUnmarkAt = {};
 	st.recentSelfStopChangeAt = {};
+	st.lastForeignSignalAt = 0;
 	st.activeSignalTask = null;
 	PmCb.saveAutoMarkState();
+};
+
+PmCb.getForeignSignalPauseRemainingMs = function (nowMs) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st || !st.lastForeignSignalAt) return 0;
+	const tNow = nowMs || Date.now();
+	return Math.max(0, st.lastForeignSignalAt + (PmCb.FOREIGN_SIGNAL_QUIET_MS || 900000) - tNow);
+};
+
+PmCb.getEffectiveProvinceSignal = function (provId) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st || provId === null || provId === undefined) return '';
+	const pid = Number(provId);
+	if (!Number.isFinite(pid) || pid < 0) return '';
+	const direct = st.signals && st.signals[pid];
+	if (direct === 'focus' || direct === 'ignore') return direct;
+
+	const nowMs = Date.now();
+	const recentCleared = (
+		((Number(st.recentSelfUnmarkAt[pid]) || 0) > 0 && (nowMs - st.recentSelfUnmarkAt[pid]) < 4500) ||
+		((Number(st.recentSelfStopChangeAt[pid]) || 0) > 0 && (nowMs - st.recentSelfStopChangeAt[pid]) < 4500)
+	);
+	if (recentCleared) return '';
+
+	try {
+		const gf = (typeof GuildFights !== 'undefined') ? GuildFights : window.GuildFights;
+		const md = gf && gf.MapData;
+		if (md && md.map && (!st.mapId || md.map.id === st.mapId)) {
+			const fh = (typeof FH !== 'undefined') ? FH : window.FH;
+			const ownPart = Array.isArray(md.battlegroundParticipants)
+				? md.battlegroundParticipants.find((p, idx) =>
+					p && ((st.ownParticipantId !== null && (p.participantId ?? idx) === st.ownParticipantId) ||
+						(p.clan && fh?.Guild?.ID !== undefined && p.clan.id === fh.Guild.ID)))
+				: null;
+			if (ownPart && Array.isArray(ownPart.signals)) {
+				const entry = ownPart.signals.find((s) => s && (Number(s.provinceId) || 0) === pid);
+				const norm = entry ? PmCb.normalizeSignalToken(entry.signal) : '';
+				if (norm === 'focus' || norm === 'ignore') {
+					st.signals[pid] = norm;
+					return norm;
+				}
+			}
+		}
+	} catch (_) {}
+	return '';
 };
 
 PmCb.isOwnAutoHoldStop = function (provId) {
@@ -120,7 +167,7 @@ PmCb.isOwnAutoHoldStop = function (provId) {
 	if (!Number.isFinite(pid) || pid < 0) return false;
 	const prov = st.provinces && st.provinces[pid];
 	if (!prov || typeof prov.ownerId !== 'number') return false;
-	return st.signals[pid] === 'ignore' && st.autoHoldStopPids[pid] === prov.ownerId;
+	return PmCb.getEffectiveProvinceSignal(pid) === 'ignore' && st.autoHoldStopPids[pid] === prov.ownerId;
 };
 
 PmCb.isAllyParticipant = function (participantId) {
@@ -228,10 +275,10 @@ PmCb.onProvinceOwnerChangedForSignals = function (provId) {
 	let dirty = false;
 	if (pid in st.autoMarked20Pids) { delete st.autoMarked20Pids[pid]; dirty = true; }
 	if (pid in st.autoHoldStopPids) { delete st.autoHoldStopPids[pid]; dirty = true; }
-	if (pid in st.knownAdj20Pids) { delete st.knownAdj20Pids[pid]; dirty = true; }
-	if (pid in st.officerBlockedMarkPids) { delete st.officerBlockedMarkPids[pid]; dirty = true; }
 	if (pid in st.officerBlockedHoldStopPids) { delete st.officerBlockedHoldStopPids[pid]; dirty = true; }
 	delete st.markCooldownUntil[pid];
+	delete st.recentSelfSignalPlan[pid];
+	delete st.recentSelfMarkAt[pid];
 	delete st.recentSelfUnmarkAt[pid];
 	delete st.recentSelfStopChangeAt[pid];
 	if (st.activeSignalTask && st.activeSignalTask.pid === pid) {
@@ -240,7 +287,26 @@ PmCb.onProvinceOwnerChangedForSignals = function (provId) {
 	if (dirty) PmCb.saveAutoMarkState();
 };
 
-PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig) {
+PmCb.hasMatchingSelfSignalExpectation = function (pid, expectedMode, nowMs) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (!st) return false;
+	const winMs = PmCb.SELF_SIGNAL_EXPECT_MS || 12000;
+	if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === expectedMode) {
+		return true;
+	}
+	const planned = st.recentSelfSignalPlan && st.recentSelfSignalPlan[pid];
+	if (planned && planned.mode === expectedMode && (nowMs - (planned.at || 0)) <= winMs) {
+		return true;
+	}
+	if (expectedMode === 'MARK' && (nowMs - (Number(st.recentSelfMarkAt[pid]) || 0)) <= winMs) return true;
+	if (expectedMode === 'UNMARK' && (nowMs - (Number(st.recentSelfUnmarkAt[pid]) || 0)) <= winMs) return true;
+	if ((expectedMode === 'HOLD_STOP' || expectedMode === 'UNSTOP') && (nowMs - (Number(st.recentSelfStopChangeAt[pid]) || 0)) <= winMs) {
+		return true;
+	}
+	return false;
+};
+
+PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig, isInitialSnapshot) {
 	const st = PmCb.ensureAutoMarkContainers();
 	if (!st || provId === null || provId === undefined) return;
 	const pid = Number(provId);
@@ -248,17 +314,45 @@ PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig) {
 	const prov = st.provinces && st.provinces[pid];
 	const ownerId = (prov && typeof prov.ownerId === 'number') ? prov.ownerId : -1;
 	const nowMs = Date.now();
-	const selfStopTs = Number(st.recentSelfStopChangeAt[pid]) || 0;
 	let dirty = false;
 
-	if (nextSig === 'ignore') {
-		const isSelfHoldStop = (
-			(ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) ||
-			(selfStopTs > 0 && (nowMs - selfStopTs) <= 9500) ||
-			Boolean(st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'HOLD_STOP')
-		);
+	if (isInitialSnapshot) {
+		if (!nextSig && pid in st.autoMarked20Pids) { delete st.autoMarked20Pids[pid]; dirty = true; }
+		if (nextSig !== 'ignore' && pid in st.autoHoldStopPids) { delete st.autoHoldStopPids[pid]; dirty = true; }
+		if (dirty) PmCb.saveAutoMarkState();
+		return;
+	}
+
+	if (nextSig === 'focus') {
+		const isSelfMark = (ownerId >= 0 && st.autoMarked20Pids[pid] === ownerId) || PmCb.hasMatchingSelfSignalExpectation(pid, 'MARK', nowMs);
+		if (pid in st.autoHoldStopPids) {
+			delete st.autoHoldStopPids[pid];
+			if (!isSelfMark && ownerId >= 0 && PmCb.settings && PmCb.settings.guardCenterRings) {
+				st.officerBlockedHoldStopPids[pid] = ownerId;
+			}
+			dirty = true;
+		}
+		if (isSelfMark) {
+			if (ownerId >= 0 && st.autoMarked20Pids[pid] !== ownerId) {
+				st.autoMarked20Pids[pid] = ownerId;
+				dirty = true;
+			}
+			if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'MARK') {
+				st.activeSignalTask = null;
+			}
+		} else {
+			// Jiny velitel dal terc -> 15 minut STOP pro nase automaticke znaceni!
+			st.lastForeignSignalAt = nowMs;
+			delete st.autoMarked20Pids[pid];
+			if (st.activeSignalTask && (st.activeSignalTask.mode === 'MARK' || st.activeSignalTask.mode === 'UNMARK')) {
+				st.activeSignalTask = null;
+			}
+			dirty = true;
+		}
+	} else if (nextSig === 'ignore') {
+		const isSelfStop = (ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) || PmCb.hasMatchingSelfSignalExpectation(pid, 'HOLD_STOP', nowMs);
 		if (pid in st.autoMarked20Pids) { delete st.autoMarked20Pids[pid]; dirty = true; }
-		if (isSelfHoldStop) {
+		if (isSelfStop) {
 			if (ownerId >= 0 && st.autoHoldStopPids[pid] !== ownerId) {
 				st.autoHoldStopPids[pid] = ownerId;
 				dirty = true;
@@ -267,79 +361,50 @@ PmCb.onNetworkSignalChanged = function (provId, prevSig, nextSig) {
 				st.activeSignalTask = null;
 			}
 		} else {
-			const hadOwnAutoMark = (ownerId >= 0 && st.autoMarked20Pids[pid] === ownerId);
-			if (pid in st.autoMarked20Pids) { delete st.autoMarked20Pids[pid]; dirty = true; }
-			if (pid in st.autoHoldStopPids) { delete st.autoHoldStopPids[pid]; dirty = true; }
-			if (hadOwnAutoMark && PmCb.settings && PmCb.settings.autoMarkTarget20 && st.officerBlockedMarkPids[pid] !== ownerId) {
-				st.officerBlockedMarkPids[pid] = ownerId;
-				dirty = true;
-			}
-			if (st.activeSignalTask && st.activeSignalTask.pid === pid) {
-				st.activeSignalTask = null;
-			}
-		}
-	} else if (!nextSig && prevSig === 'ignore') {
-		const isSelfUnstop = (
-			(selfStopTs > 0 && (nowMs - selfStopTs) <= 9500) ||
-			Boolean(st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNSTOP')
-		);
-		if (!isSelfUnstop && ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) {
+			// Jiny velitel dal stopku -> 15 minut STOP pro nase automaticke znaceni!
+			st.lastForeignSignalAt = nowMs;
 			delete st.autoHoldStopPids[pid];
-			if (PmCb.settings && PmCb.settings.guardCenterRings) {
-				st.officerBlockedHoldStopPids[pid] = ownerId;
-			}
+			if (st.activeSignalTask) st.activeSignalTask = null;
 			dirty = true;
-		} else if (pid in st.autoHoldStopPids) {
-			delete st.autoHoldStopPids[pid];
-			dirty = true;
-		}
-		if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNSTOP') {
-			st.activeSignalTask = null;
 		}
 	} else if (!nextSig && prevSig === 'focus') {
-		const selfUnmarkTs = Number(st.recentSelfUnmarkAt[pid]) || 0;
-		const isSelfUnmark = (
-			(selfUnmarkTs > 0 && (nowMs - selfUnmarkTs) <= 9500) ||
-			Boolean(st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNMARK')
-		);
-		if (!isSelfUnmark && ownerId >= 0 && st.autoMarked20Pids[pid] === ownerId) {
-			delete st.autoMarked20Pids[pid];
-			if (PmCb.settings && PmCb.settings.autoMarkTarget20) {
-				st.officerBlockedMarkPids[pid] = ownerId;
+		// Pokud byla provincie prave dobyta nasim cechem, odznaceni udelal server — neni to zasah velitele
+		const conqueredByUs = Boolean(prov && st.ownParticipantId !== null && prov.ownerId === st.ownParticipantId);
+		const isSelfUnmark = conqueredByUs || PmCb.hasMatchingSelfSignalExpectation(pid, 'UNMARK', nowMs);
+		if (pid in st.autoMarked20Pids) { delete st.autoMarked20Pids[pid]; dirty = true; }
+		if (isSelfUnmark) {
+			if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNMARK') {
+				st.activeSignalTask = null;
 			}
-			dirty = true;
-		} else if (pid in st.autoMarked20Pids) {
-			delete st.autoMarked20Pids[pid];
-			dirty = true;
-		}
-		if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNMARK') {
-			st.activeSignalTask = null;
-		}
-	} else if (nextSig === 'focus') {
-		if (ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId) {
-			delete st.autoHoldStopPids[pid];
-			if (PmCb.settings && PmCb.settings.guardCenterRings) {
-				st.officerBlockedHoldStopPids[pid] = ownerId;
+		} else {
+			// Jiny velitel rucne odskrtl terc -> 15 minut STOP!
+			st.lastForeignSignalAt = nowMs;
+			if (st.activeSignalTask && (st.activeSignalTask.mode === 'MARK' || st.activeSignalTask.mode === 'UNMARK')) {
+				st.activeSignalTask = null;
 			}
 			dirty = true;
 		}
-		if (
-			st.activeSignalTask &&
-			st.activeSignalTask.pid === pid &&
-			st.activeSignalTask.mode === 'MARK'
-		) {
-			if (ownerId >= 0) {
-				st.autoMarked20Pids[pid] = ownerId;
-				dirty = true;
+	} else if (!nextSig && prevSig === 'ignore') {
+		const conqueredByUs = Boolean(prov && st.ownParticipantId !== null && prov.ownerId === st.ownParticipantId);
+		const isSelfUnstop = conqueredByUs || PmCb.hasMatchingSelfSignalExpectation(pid, 'UNSTOP', nowMs);
+		if (!isSelfUnstop && ownerId >= 0 && st.autoHoldStopPids[pid] === ownerId && PmCb.settings && PmCb.settings.guardCenterRings) {
+			st.officerBlockedHoldStopPids[pid] = ownerId;
+		}
+		if (pid in st.autoHoldStopPids) { delete st.autoHoldStopPids[pid]; dirty = true; }
+		if (isSelfUnstop) {
+			if (st.activeSignalTask && st.activeSignalTask.pid === pid && st.activeSignalTask.mode === 'UNSTOP') {
+				st.activeSignalTask = null;
 			}
-			st.activeSignalTask = null;
+		} else {
+			st.lastForeignSignalAt = nowMs;
+			dirty = true;
 		}
 	}
 
 	if (dirty) PmCb.saveAutoMarkState();
 };
 
-PmCb.reconcileSignalsSnapshot = function (prevMap, nextMap) {
+PmCb.reconcileSignalsSnapshot = function (prevMap, nextMap, isInitialSnapshot) {
 	const prev = (prevMap && typeof prevMap === 'object') ? prevMap : {};
 	const next = (nextMap && typeof nextMap === 'object') ? nextMap : {};
 	const allKeys = new Set([...Object.keys(prev), ...Object.keys(next)]);
@@ -348,57 +413,55 @@ PmCb.reconcileSignalsSnapshot = function (prevMap, nextMap) {
 		if (!Number.isFinite(pid) || pid < 0) continue;
 		const pSig = prev[pid] || '';
 		const nSig = next[pid] || '';
-		if (pSig !== nSig) {
-			PmCb.onNetworkSignalChanged(pid, pSig, nSig);
+		if (pSig !== nSig || isInitialSnapshot) {
+			PmCb.onNetworkSignalChanged(pid, pSig, nSig, Boolean(isInitialSnapshot));
 		}
 	}
 };
 
-PmCb.refreshKnownAdj20Sectors = function () {
+PmCb.cleanupStaleSignalOwners = function () {
 	const st = PmCb.ensureAutoMarkContainers();
 	if (!st || !st.mapId || st.ownParticipantId === null || st.ownParticipantId === undefined) return;
 	const curRk = (typeof PmCb.getCurrentRoundKey === 'function') ? PmCb.getCurrentRoundKey() : '';
 	if (curRk && st.autoMarkRoundKey && st.autoMarkRoundKey !== curRk) {
 		PmCb.clearAutoMarkRoundState();
+		return;
 	}
 	const ownId = st.ownParticipantId;
 	let dirty = false;
-	for (const prov of Object.values(st.provinces || {})) {
-		if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
-		const pid = prov.id;
-		if (st.autoMarked20Pids[pid] !== undefined && st.autoMarked20Pids[pid] !== prov.ownerId) {
+	for (const [k, savedOwner] of Object.entries(st.autoMarked20Pids)) {
+		const pid = Number(k);
+		const prov = st.provinces && st.provinces[pid];
+		if (!prov || prov.ownerId === ownId || prov.ownerId !== savedOwner) {
 			delete st.autoMarked20Pids[pid];
 			dirty = true;
 		}
-		if (st.autoHoldStopPids[pid] !== undefined && st.autoHoldStopPids[pid] !== prov.ownerId) {
+	}
+	for (const [k, savedOwner] of Object.entries(st.autoHoldStopPids)) {
+		const pid = Number(k);
+		const prov = st.provinces && st.provinces[pid];
+		if (!prov || prov.ownerId === ownId || prov.ownerId !== savedOwner) {
 			delete st.autoHoldStopPids[pid];
 			dirty = true;
 		}
-		if (st.knownAdj20Pids[pid] !== undefined && st.knownAdj20Pids[pid] !== prov.ownerId) {
-			delete st.knownAdj20Pids[pid];
-			dirty = true;
-		}
-		if (st.officerBlockedMarkPids[pid] !== undefined && st.officerBlockedMarkPids[pid] !== prov.ownerId) {
-			delete st.officerBlockedMarkPids[pid];
-			dirty = true;
-		}
-		if (st.officerBlockedHoldStopPids[pid] !== undefined && st.officerBlockedHoldStopPids[pid] !== prov.ownerId) {
+	}
+	for (const [k, savedOwner] of Object.entries(st.officerBlockedHoldStopPids)) {
+		const pid = Number(k);
+		const prov = st.provinces && st.provinces[pid];
+		if (!prov || prov.ownerId === ownId || prov.ownerId !== savedOwner) {
 			delete st.officerBlockedHoldStopPids[pid];
 			dirty = true;
 		}
-		if (
-			typeof prov.gainAttritionChance === 'number' &&
-			prov.gainAttritionChance <= 20 &&
-			typeof PmCb.isAdjacentToOwn === 'function' &&
-			PmCb.isAdjacentToOwn(pid)
-		) {
-			if (st.knownAdj20Pids[pid] !== prov.ownerId) {
-				st.knownAdj20Pids[pid] = prov.ownerId;
-				dirty = true;
-			}
-		}
 	}
 	if (dirty) PmCb.saveAutoMarkState();
+};
+
+PmCb.rememberPlannedSignalTask = function (task, nowMs) {
+	const st = PmCb.ensureAutoMarkContainers();
+	if (st && task && st.armed) {
+		st.recentSelfSignalPlan[task.pid] = { mode: task.mode, at: nowMs || Date.now() };
+	}
+	return task;
 };
 
 PmCb.getAutoSignalTask = function (nowMs) {
@@ -423,7 +486,7 @@ PmCb.getAutoSignalTask = function (nowMs) {
 	const tNow = nowMs || Date.now();
 	const nowSec = (typeof PmCb.nowSecForAutopilot === 'function') ? PmCb.nowSecForAutopilot() : (tNow / 1000);
 	const earlySec = (PmCb.UNLOCK_EARLY_MS || 0) / 1000;
-	PmCb.refreshKnownAdj20Sectors();
+	PmCb.cleanupStaleSignalOwners();
 
 	if (st.activeSignalTask && (tNow - (st.activeSignalTask.startedAt || 0)) >= (PmCb.SIGNAL_TASK_WINDOW_MS || 7500)) {
 		st.markCooldownUntil[st.activeSignalTask.pid] = tNow + 7000;
@@ -432,66 +495,14 @@ PmCb.getAutoSignalTask = function (nowMs) {
 
 	const unstopCands = [];
 	const holdStopCands = [];
-	const unmarkCands = [];
-	const markCands = [];
 	let holdMapDirty = false;
 
-	const maxAhead = Math.max(1, Number(PmCb.MAX_AUTO_MARK_AHEAD) || 4);
-	const aheadWindowPool = [];
-	if (wantAutoMark20) {
-		for (const prov of Object.values(st.provinces || {})) {
-			if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
-			const pid = prov.id;
-			const sig = st.signals[pid] || '';
-			if (sig === 'ignore') continue;
-			if (!PmCb.isAdjacentToOwn(pid)) continue;
-
-			const pen = (typeof prov.gainAttritionChance === 'number') ? prov.gainAttritionChance : 100;
-			const hm = (typeof PmCb.getEffectiveStopMargin === 'function')
-				? PmCb.getEffectiveStopMargin(pid, mapId)
-				: { isAllyHeld: false, isManualHeld: false, isCenterHeld: false, effMargin: 0 };
-			const prog = (typeof PmCb.getOwnProgress === 'function') ? PmCb.getOwnProgress(prov) : { progress: 0, maxProgress: 0 };
-			const atHoldCap = Boolean(hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin));
-			if (hm.isAllyHeld || hm.isManualHeld || atHoldCap) continue;
-
-			const unlocked = !prov.lockedUntil || prov.lockedUntil <= (nowSec + earlySec);
-			const remSec = prov.lockedUntil ? Math.max(0, prov.lockedUntil - nowSec) : 0;
-			const progRatio = prog.maxProgress > 0 ? (prog.progress / prog.maxProgress) : 0;
-
-			if (sig === 'focus') {
-				const tracked20 = (st.autoMarked20Pids[pid] === prov.ownerId) || (st.knownAdj20Pids[pid] === prov.ownerId);
-				if (tracked20 && pen > 20) continue;
-				aheadWindowPool.push({ pid, unlocked, remainingSec: remSec, progRatio, hasFocus: true });
-			} else if (!sig) {
-				if (pen > 20) continue;
-				if (st.officerBlockedMarkPids[pid] === prov.ownerId) continue;
-				const skipTs = st.skipUntil ? (Number(st.skipUntil[pid]) || 0) : 0;
-				if (skipTs > tNow) continue;
-				const posChk = PmCb.resolveSectorScreenTarget(mapId, pid);
-				if (!posChk || !posChk.ok || !posChk.safe) continue;
-				aheadWindowPool.push({ pid, unlocked, remainingSec: remSec, progRatio, hasFocus: false });
-			}
-		}
-		aheadWindowPool.sort((a, b) => {
-			if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
-			if (!a.unlocked && !b.unlocked && a.remainingSec !== b.remainingSec) return a.remainingSec - b.remainingSec;
-			if (a.unlocked && b.unlocked && a.progRatio !== b.progRatio) return b.progRatio - a.progRatio;
-			if (a.hasFocus !== b.hasFocus) return a.hasFocus ? -1 : 1;
-			return a.pid - b.pid;
-		});
-	}
-	const allowedAheadSet = {};
-	for (let i = 0; i < Math.min(maxAhead, aheadWindowPool.length); i++) {
-		allowedAheadSet[aheadWindowPool[i].pid] = true;
-	}
-
+	// 1) Ochranna stopka Stredu 1-2 (HOLD_STOP / UNSTOP)
 	for (const prov of Object.values(st.provinces || {})) {
 		if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
 		const pid = prov.id;
-		const coolUntil = Number(st.markCooldownUntil[pid]) || 0;
-		if (coolUntil > tNow) continue;
-
-		const sig = st.signals[pid] || '';
+		if ((Number(st.markCooldownUntil[pid]) || 0) > tNow) continue;
+		const sig = PmCb.getEffectiveProvinceSignal(pid);
 		const isOwnHoldStop = (st.autoHoldStopPids[pid] === prov.ownerId);
 		const adj = PmCb.isAdjacentToOwn(pid);
 		const pen = (typeof prov.gainAttritionChance === 'number') ? prov.gainAttritionChance : 100;
@@ -508,7 +519,6 @@ PmCb.getAutoSignalTask = function (nowMs) {
 			delete st.autoHoldStopPids[pid];
 			holdMapDirty = true;
 		}
-
 		if (isOwnHoldStop && sig === 'ignore') {
 			if (!atCenterHoldCap || !adj || !wantGuardCenter) {
 				const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
@@ -516,25 +526,13 @@ PmCb.getAutoSignalTask = function (nowMs) {
 					const why = !adj
 						? 'ztracen přístup'
 						: (!wantGuardCenter ? 'hlídání středu vypnuto' : 'soupeř vzal okolí — jdu zavřít');
-					unstopCands.push({
-						mode: 'UNSTOP',
-						pid,
-						short: prov.short,
-						penalty: pen,
-						unlocked,
-						remainingSec: remSec,
-						canCloseNow: Boolean(adj && unlocked),
-						why,
-						pos
-					});
+					unstopCands.push({ mode: 'UNSTOP', pid, short: prov.short, penalty: pen, unlocked, remainingSec: remSec, canCloseNow: Boolean(adj && unlocked), why, pos });
 				}
 			}
 			continue;
 		}
-
-		if (sig === 'ignore') continue;
-
 		if (
+			sig !== 'ignore' &&
 			wantGuardCenter &&
 			unlocked &&
 			adj &&
@@ -545,113 +543,119 @@ PmCb.getAutoSignalTask = function (nowMs) {
 		) {
 			const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
 			if (pos && pos.ok && pos.safe) {
-				holdStopCands.push({
-					mode: 'HOLD_STOP',
-					pid,
-					short: prov.short,
-					penalty: pen,
-					unlocked: true,
-					remainingSec: 0,
-					why: `${prog.progress}/${prog.maxProgress} — držím Střed 1–2`,
-					pos
-				});
+				holdStopCands.push({ mode: 'HOLD_STOP', pid, short: prov.short, penalty: pen, unlocked: true, remainingSec: 0, why: `${prog.progress}/${prog.maxProgress} — držím Střed 1–2`, pos });
 			}
-			continue;
-		}
-
-		if (!wantAutoMark20) continue;
-
-		if (sig === 'focus') {
-			const isAutoMarkedHere = (st.autoMarked20Pids[pid] === prov.ownerId);
-			const tracked20 = isAutoMarkedHere || (st.knownAdj20Pids[pid] === prov.ownerId);
-			const lostAccess = !adj;
-			const penaltyRose = tracked20 && pen > 20;
-			const protectedHold = isAutoMarkedHere && (hm.isAllyHeld || hm.isManualHeld);
-			const exceededAheadLimit = isAutoMarkedHere && !allowedAheadSet[pid];
-			if (lostAccess || penaltyRose || protectedHold || exceededAheadLimit) {
-				const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
-				if (pos && pos.ok && pos.safe) {
-					const why = lostAccess
-						? 'ztracen přístup'
-						: (penaltyRose
-							? `postih stoupl na ${pen}%`
-							: (protectedHold ? 'chráněný sektor' : `nad limit ${maxAhead} nejdřívějších`));
-					unmarkCands.push({
-						mode: 'UNMARK',
-						pid,
-						short: prov.short,
-						penalty: pen,
-						unlocked,
-						remainingSec: remSec,
-						isExcessOnly: Boolean(exceededAheadLimit && !lostAccess && !penaltyRose && !protectedHold),
-						why,
-						pos
-					});
-				}
-			}
-			continue;
-		}
-
-		if (!sig) {
-			if (!allowedAheadSet[pid]) continue;
-			if (!adj || pen > 20) continue;
-			if (st.officerBlockedMarkPids[pid] === prov.ownerId) continue;
-			const skipTs = st.skipUntil ? (Number(st.skipUntil[pid]) || 0) : 0;
-			if (skipTs > tNow) continue;
-			if (hm.isAllyHeld || hm.isManualHeld || atHoldCap) continue;
-
-			const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
-			if (!pos || !pos.ok || !pos.safe) continue;
-
-			markCands.push({
-				mode: 'MARK',
-				pid,
-				short: prov.short,
-				penalty: pen,
-				unlocked,
-				remainingSec: remSec,
-				why: '20% postih',
-				pos
-			});
 		}
 	}
-
 	if (holdMapDirty) PmCb.saveAutoMarkState();
 
 	if (unstopCands.length > 0) {
-		unstopCands.sort((a, b) => {
-			if (a.canCloseNow !== b.canCloseNow) return a.canCloseNow ? -1 : 1;
-			return a.pid - b.pid;
-		});
-		return unstopCands[0];
+		unstopCands.sort((a, b) => (a.canCloseNow !== b.canCloseNow) ? (a.canCloseNow ? -1 : 1) : (a.pid - b.pid));
+		return PmCb.rememberPlannedSignalTask(unstopCands[0], tNow);
 	}
-
 	if (holdStopCands.length > 0) {
 		holdStopCands.sort((a, b) => a.pid - b.pid);
-		return holdStopCands[0];
+		return PmCb.rememberPlannedSignalTask(holdStopCands[0], tNow);
 	}
 
-	if (unmarkCands.length > 0) {
-		unmarkCands.sort((a, b) => {
-			if (a.isExcessOnly !== b.isExcessOnly) return a.isExcessOnly ? 1 : -1;
-			if (a.isExcessOnly && b.isExcessOnly && a.remainingSec !== b.remainingSec) return b.remainingSec - a.remainingSec;
-			if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
-			return a.pid - b.pid;
-		});
-		return unmarkCands[0];
+	// 2) Znaceni 20% tercu: max. 1 vlastni auto-terc, STOP na 15 min po zasahu jineho velitele, ZADNE preznacovani!
+	if (!wantAutoMark20) {
+		st.activeSignalTask = null;
+		return null;
+	}
+	if (PmCb.getForeignSignalPauseRemainingMs(tNow) > 0) {
+		st.activeSignalTask = null;
+		return null;
 	}
 
-	if (markCands.length > 0) {
-		markCands.sort((a, b) => {
-			if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
-			if (!a.unlocked && !b.unlocked && a.remainingSec !== b.remainingSec) return a.remainingSec - b.remainingSec;
-			return a.pid - b.pid;
-		});
-		return markCands[0];
+	const ownInvalidUnmark = [];
+	const markCands = [];
+	let totalValidFocusCount = 0;
+	let ownAutoFocusCount = 0;
+	let hasOpenReachableFocus = false;
+	let earliestLockedFocusRemSec = Infinity;
+
+	for (const prov of Object.values(st.provinces || {})) {
+		if (!prov || prov.isSpawnSpot || typeof prov.ownerId !== 'number' || prov.ownerId === ownId) continue;
+		const pid = prov.id;
+		const sig = PmCb.getEffectiveProvinceSignal(pid);
+		const adj = PmCb.isAdjacentToOwn(pid);
+		const pen = (typeof prov.gainAttritionChance === 'number') ? prov.gainAttritionChance : 100;
+		const hm = (typeof PmCb.getEffectiveStopMargin === 'function')
+			? PmCb.getEffectiveStopMargin(pid, mapId)
+			: { isAllyHeld: false, isManualHeld: false, isCenterHeld: false, effMargin: 0 };
+		const prog = (typeof PmCb.getOwnProgress === 'function') ? PmCb.getOwnProgress(prov) : { progress: 0, maxProgress: 0 };
+		const atHoldCap = Boolean(hm.effMargin > 0 && prog.maxProgress > 0 && prog.progress >= Math.max(0, prog.maxProgress - hm.effMargin));
+		const unlocked = !prov.lockedUntil || prov.lockedUntil <= (nowSec + earlySec);
+		const remSec = prov.lockedUntil ? Math.max(0, prov.lockedUntil - nowSec) : 0;
+		const onCooldown = (Number(st.markCooldownUntil[pid]) || 0) > tNow;
+
+		if (sig === 'ignore') continue;
+
+		if (sig === 'focus') {
+			const isOwnAuto = (st.autoMarked20Pids[pid] === prov.ownerId);
+			if (isOwnAuto && (!adj || pen > 20 || hm.isAllyHeld || hm.isManualHeld)) {
+				if (!onCooldown) {
+					const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
+					if (pos && pos.ok && pos.safe) {
+						const why = !adj ? 'ztracen přístup' : (pen > 20 ? `postih stoupl na ${pen}%` : 'chráněný sektor');
+						ownInvalidUnmark.push({ mode: 'UNMARK', pid, short: prov.short, penalty: pen, unlocked, remainingSec: remSec, why, pos });
+					}
+				}
+				continue;
+			}
+			// Platny terc na mape (na cizi terce od velitelu NIKDY nesahame!)
+			totalValidFocusCount += 1;
+			if (isOwnAuto) ownAutoFocusCount += 1;
+			if (adj && !hm.isAllyHeld && !hm.isManualHeld && !atHoldCap) {
+				if (unlocked) hasOpenReachableFocus = true;
+				else if (remSec < earliestLockedFocusRemSec) earliestLockedFocusRemSec = remSec;
+			}
+			continue;
+		}
+
+		// Neoznaceny sektor — kandidat na 1 auto-terc (jen sousedni 20%)
+		if (onCooldown || !adj || pen > 20) continue;
+		const skipTs = st.skipUntil ? (Number(st.skipUntil[pid]) || 0) : 0;
+		if (skipTs > tNow) continue;
+		if (hm.isAllyHeld || hm.isManualHeld || atHoldCap) continue;
+		const pos = PmCb.resolveSectorScreenTarget(mapId, pid);
+		if (!pos || !pos.ok || !pos.safe) continue;
+		const progRatio = prog.maxProgress > 0 ? (prog.progress / prog.maxProgress) : 0;
+		markCands.push({ mode: 'MARK', pid, short: prov.short, penalty: pen, unlocked, remainingSec: remSec, progRatio, why: '20% postih', pos });
 	}
 
-	st.activeSignalTask = null;
-	return null;
+	if (ownInvalidUnmark.length > 0) {
+		ownInvalidUnmark.sort((a, b) => a.pid - b.pid);
+		return PmCb.rememberPlannedSignalTask(ownInvalidUnmark[0], tNow);
+	}
+
+	const maxOwn = Math.max(1, Number(PmCb.MAX_OWN_AUTO_TARGETS) || 1);
+	const maxTotal = Math.max(1, Number(PmCb.MAX_TOTAL_TARGETS_CAP) || 3);
+	if (ownAutoFocusCount >= maxOwn || totalValidFocusCount >= maxTotal || hasOpenReachableFocus || markCands.length === 0) {
+		st.activeSignalTask = null;
+		return null;
+	}
+
+	markCands.sort((a, b) => {
+		if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
+		if (!a.unlocked && !b.unlocked && a.remainingSec !== b.remainingSec) return a.remainingSec - b.remainingSec;
+		if (a.unlocked && b.unlocked && a.progRatio !== b.progRatio) return b.progRatio - a.progRatio;
+		return a.pid - b.pid;
+	});
+
+	const best = markCands[0];
+	// Pokud na mape visi stary (>15 min) zamceny terc od velitele, oznacime novy 20% sektor jen tehdy,
+	// kdyz je otevreny hned nebo se odemyka driv nez ten stary terc velitele.
+	if (earliestLockedFocusRemSec < Infinity) {
+		const isEarlierThanExisting = best.unlocked || ((best.remainingSec + 15) < earliestLockedFocusRemSec);
+		if (!isEarlierThanExisting) {
+			st.activeSignalTask = null;
+			return null;
+		}
+	}
+
+	return PmCb.rememberPlannedSignalTask(best, tNow);
 };
 
 PmCb.applyAckSignalTask = function (ack) {
@@ -668,6 +672,7 @@ PmCb.applyAckSignalTask = function (ack) {
 	if (st.activeSignalTask && st.activeSignalTask.pid === pid) {
 		st.activeSignalTask = null;
 	}
+	delete st.recentSelfSignalPlan[pid];
 
 	if (status === 'no_permission') {
 		st.noOfficerRights = true;
@@ -696,26 +701,32 @@ PmCb.applyAckSignalTask = function (ack) {
 		st.markCooldownUntil[pid] = nowMs + 2500;
 		PmCb.saveAutoMarkState();
 	} else if (status === 'blocked_ignore') {
+		// Jiny velitel tam dal stopku -> 15 minut STOP pro znaceni!
 		st.signals[pid] = 'ignore';
 		delete st.autoMarked20Pids[pid];
-		if (ownerId >= 0) st.officerBlockedMarkPids[pid] = ownerId;
+		st.lastForeignSignalAt = nowMs;
 		st.markCooldownUntil[pid] = nowMs + 30000;
 		if (!st.skipUntil) st.skipUntil = {};
 		st.skipUntil[pid] = Math.max(Number(st.skipUntil[pid]) || 0, nowMs + 600000);
 		PmCb.saveAutoMarkState();
-	} else if (mode === 'MARK' && (status === 'clicked' || status === 'already_set')) {
+	} else if (mode === 'MARK' && status === 'clicked') {
+		st.recentSelfMarkAt[pid] = nowMs;
 		st.signals[pid] = 'focus';
-		if (status === 'clicked' && ownerId >= 0) {
-			st.autoMarked20Pids[pid] = ownerId;
+		if (ownerId >= 0) st.autoMarked20Pids[pid] = ownerId;
+		st.markCooldownUntil[pid] = nowMs + 6500;
+		PmCb.saveAutoMarkState();
+	} else if (mode === 'MARK' && status === 'already_set') {
+		st.signals[pid] = 'focus';
+		if (ownerId < 0 || st.autoMarked20Pids[pid] !== ownerId) {
+			// Sektor prave oznacil jiny velitel -> 15 minut STOP!
+			st.lastForeignSignalAt = nowMs;
 		}
-		if (ownerId >= 0) st.knownAdj20Pids[pid] = ownerId;
 		st.markCooldownUntil[pid] = nowMs + 6500;
 		PmCb.saveAutoMarkState();
 	} else if (mode === 'UNMARK' && (status === 'clicked' || status === 'already_cleared')) {
 		st.recentSelfUnmarkAt[pid] = nowMs;
 		delete st.signals[pid];
 		delete st.autoMarked20Pids[pid];
-		delete st.knownAdj20Pids[pid];
 		st.markCooldownUntil[pid] = nowMs + 6500;
 		PmCb.saveAutoMarkState();
 	} else {
@@ -727,16 +738,16 @@ PmCb.applyAckSignalTask = function (ack) {
 };
 
 PmCb.toggleAutoMarkTarget20 = function (forceVal, fromBridge) {
-	PmCb.settings.autoMarkTarget20 = (typeof forceVal === 'boolean')
-		? forceVal
-		: !Boolean(PmCb.settings.autoMarkTarget20);
+	const prevVal = Boolean(PmCb.settings.autoMarkTarget20);
+	const nextVal = (typeof forceVal === 'boolean') ? forceVal : !prevVal;
+	PmCb.settings.autoMarkTarget20 = nextVal;
 	const st = PmCb.ensureAutoMarkContainers();
 	if (st) {
 		st.markCooldownUntil = {};
-		st.officerBlockedMarkPids = {};
-		if (PmCb.settings.autoMarkTarget20) {
+		if (nextVal && !prevVal) {
 			st.noOfficerRights = false;
-		} else {
+			if (!fromBridge) st.lastForeignSignalAt = 0;
+		} else if (!nextVal) {
 			st.activeSignalTask = null;
 		}
 		PmCb.saveAutoMarkState();

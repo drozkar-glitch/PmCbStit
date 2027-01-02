@@ -738,8 +738,8 @@ PmCb.renderPanel = function (forceRebuild) {
 		<button class="pmcb-btn pmcb-btn-mode${guardCenter ? ' active' : ''}" id="pmcb-btn-guard-center" title="V oblastech 1 a 2 (užší střed) nezavře sektor, pokud už je celé jeho okolí naše — jakmile soupeř zabere sousední sektor, okamžitě tento sektor doklepne a zavře">
 			${guardCenter ? '🛡️ Střed 1–2: HLÍDAT (zavře po útoku soupeře vedle)' : '🛡️ Střed 1–2: NEHLÍDAT (zavírá normálně)'}
 		</button>
-		<button class="pmcb-btn pmcb-btn-mode${autoMark20 ? ' active' : ''}" id="pmcb-btn-mark20" title="Automaticky dává terč 🎯 výhradně na sousední 20% sektory (max. 4 nejdřívější sektory dopředu; nikdy nepřepíše stopku 🖐️ jiného velitele) a sám ho sundá při odříznutí nebo zvýšení postihu nad 20 %">
-			${autoMark20 ? '🎯 Značit 20% (max 4 dopředu): ZAPNUTO' : '🎯 Značit 20% sektory: VYPNUTO'}
+		<button class="pmcb-btn pmcb-btn-mode${autoMark20 ? ' active' : ''}" id="pmcb-btn-mark20" title="Označí vždy jen 1 nejdřívější sousední 20% sektor (pouze po 15 minutách bez cizího terče nebo stopky od jiného velitele; nikdy nepřeznačuje cizí značky, ale pokud je cizí terč starší než 15 min a otevře se dřívější 20% sektor, označí ho)">
+			${autoMark20 ? (((typeof PmCb.getForeignSignalPauseRemainingMs === 'function' ? PmCb.getForeignSignalPauseRemainingMs() : 0) > 0) ? `🎯 Značit 20%: ČEKÁ 15m (${Math.ceil(PmCb.getForeignSignalPauseRemainingMs() / 60000)}m po veliteli)` : '🎯 Značit 20% (1 terč • 15m klid): ZAP') : '🎯 Značit 20% sektory: VYPNUTO'}
 		</button>
 		<button class="pmcb-btn pmcb-btn-mode${autoChatCb ? ' active' : ''}" id="pmcb-btn-chat-cb" title="5 minut před prvním bojem otevře Centrum zpráv (C) → Cechovní bitvy a vypíše časy zamčených 🎯 20% sektorů (⚔️ červená / 🛡️ modrá, s podpisem 🏹)">
 			${autoChatCb ? '📢 Chat CB (5m • 🏹): ZAPNUTO' : '📢 Chat CB (5m před 🎯 20%): VYP'}

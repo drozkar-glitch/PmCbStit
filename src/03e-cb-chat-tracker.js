@@ -4,7 +4,7 @@
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.CB_CHAT_STORE_KEY = 'PmCbStit.CbChatAnnounce.v1';
-PmCb.CB_CHAT_LEAD_MAX_SEC = 310;
+PmCb.CB_CHAT_LEAD_MAX_SEC = 330;
 PmCb.CB_CHAT_LEAD_MIN_SEC = 42;
 PmCb.CB_CHAT_AUTO_MIN_GAP_MS = 7 * 60 * 1000;
 PmCb.CB_CHAT_SIGNATURE_EMOJI = '\uD83C\uDFF9';
