@@ -6,6 +6,7 @@
 	if (globalThis.__PM_CB_STIT_LOADED__) return;
 	globalThis.__PM_CB_STIT_LOADED__ = true;
 
+
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
 PmCb.VERSION = '1.4.5';
@@ -6464,6 +6465,7 @@ PmCb.toggleAutoAnnounceCbChat = function (forceVal, fromBridge) {
 	if (!fromBridge && typeof PmCb.syncLocalDispecer === 'function') PmCb.syncLocalDispecer(true);
 	return PmCb.settings.autoAnnounceCbChat;
 };
+
 
 var PmCb = globalThis.__PmCbStit || (globalThis.__PmCbStit = {});
 
