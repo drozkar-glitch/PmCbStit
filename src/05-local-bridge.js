@@ -278,15 +278,8 @@ PmCb.applyDispecerPatch = function (patch) {
 	if (patch.ackChatTask && typeof patch.ackChatTask === 'object' && typeof PmCb.applyAckChatTask === 'function') {
 		PmCb.applyAckChatTask(patch.ackChatTask);
 	}
-	if (
-		typeof patch.forceChatAnnounceStamp === 'number' &&
-		Number.isFinite(patch.forceChatAnnounceStamp) &&
-		patch.forceChatAnnounceStamp > (PmCb._lastForceChatStamp || 0)
-	) {
-		PmCb._lastForceChatStamp = patch.forceChatAnnounceStamp;
-		if (typeof PmCb.triggerManualCbChatAnnounce === 'function') {
-			PmCb.triggerManualCbChatAnnounce(true);
-		}
+	if (typeof patch.hideFhForChatSec === 'number' && Number.isFinite(patch.hideFhForChatSec) && typeof PmCb.setTempHideFhBoxesForChat === 'function') {
+		PmCb.setTempHideFhBoxesForChat(patch.hideFhForChatSec);
 	}
 
 	let dirty = false;
